@@ -8,7 +8,7 @@
 (function () {
   'use strict';
   const GT = (window.GT = window.GT || {});
-  const { h, icon, muscleColor, fmtW, fmtDate, fmtNum, fmtDur, lineChart, barList, sparkline, ring, sheet, toast, confirm, prompt } = GT.ui;
+  const { h, icon, muscleColor, fmtW, fmtDate, fmtNum, fmtDur, lineChart, barList, sparkline, ring, sheet, toast, confirm, prompt, setsLine } = GT.ui;
   const S = GT.store;
 
   let tab = 'training'; let range = '30';
@@ -28,6 +28,14 @@
     if (tab === 'exercises') exercises(root); else if (tab === 'insights') insights(root); else training(root);
   }
 
+  // ---- shared helpers for the strength analyses ----
+  // The rep count you use most for an exercise (12 for most of yours); fixed-rep
+  // weight is the clearest "am I stronger?" signal when reps stay the same.
+  const usualReps = (hist) => { const c = {}; hist.forEach((x) => x.sets.forEach((st) => { c[st.r] = (c[st.r] || 0) + 1; })); const top = Object.entries(c).sort((a, b) => b[1] - a[1] || b[0] - a[0])[0]; return top ? Number(top[0]) : 12; };
+  // Heaviest weight lifted for at least n reps in one session (null if none).
+  const weightAt = (x, n) => { const ok = x.sets.filter((st) => st.r >= n); return ok.length ? Math.max(...ok.map((st) => st.w)) : null; };
+  const topW = (x) => Math.max(...x.sets.map((st) => st.w));
+
   // small dropdown used for per-card ranges
   const pick = (value, options, onChange) => h('select.mini-select', { onchange: (e) => onChange(e.target.value) }, options.map(([v, l]) => h('option', { value: v, selected: v === value }, l)));
   const weekOf = (d) => S.addDays(d, -((S.parseKey(d).getDay() + 6) % 7));
@@ -41,11 +49,11 @@
     const days = Math.max(1, (S.parseKey(t) - S.parseKey(from)) / 864e5 + 1); const weeks = Math.max(1, days / 7);
 
     // weekly volume + weekly sets per muscle, for the summary range
-    const weekVol = {}; const weekMuscle = {};
+    const weekVol = {}; const weekMuscle = {}; const weekMuscleVol = {};
     for (let d = from; d <= t; d = S.addDays(d, 1)) {
-      const wk = weekOf(d); weekVol[wk] = weekVol[wk] || 0; weekMuscle[wk] = weekMuscle[wk] || {};
+      const wk = weekOf(d); weekVol[wk] = weekVol[wk] || 0; weekMuscle[wk] = weekMuscle[wk] || {}; weekMuscleVol[wk] = weekMuscleVol[wk] || {};
       const w = S.s.workouts[d]; if (!w) continue;
-      w.entries.filter(S.entryLogged).forEach((e) => { const ds = S.doneSets(e); weekVol[wk] += S.volumeOf(ds); const m = S.ex(e.exId).muscle; weekMuscle[wk][m] = (weekMuscle[wk][m] || 0) + ds.length; });
+      w.entries.filter(S.entryLogged).forEach((e) => { const ds = S.doneSets(e); const v = S.volumeOf(ds); weekVol[wk] += v; const m = S.ex(e.exId).muscle; weekMuscle[wk][m] = (weekMuscle[wk][m] || 0) + ds.length; weekMuscleVol[wk][m] = (weekMuscleVol[wk][m] || 0) + v; });
     }
     const volPts = Object.entries(weekVol).map(([k, v]) => ({ x: fmtDate(k), y: v, tip: `Week of ${fmtDate(k)} · ${fmtNum(v)} ${S.s.settings.unit}` }));
 
@@ -58,6 +66,9 @@
     const muscles = Object.entries(st.byMuscle).sort((x, y) => y[1] - x[1]).map(([m, v]) => ({ label: m, value: v / weeks, display: (v / weeks).toFixed(1) }));
     if (!trendMuscle || !S.s.muscles.includes(trendMuscle)) trendMuscle = muscles[0]?.label || 'Chest';
     const mPts = Object.entries(weekMuscle).map(([k, o]) => ({ x: fmtDate(k), y: o[trendMuscle] || 0, tip: `Week of ${fmtDate(k)} · ${o[trendMuscle] || 0} sets` }));
+    // one muscle's weekly VOLUME (kg), with its weekly sets in the tooltip
+    const mvPts = Object.entries(weekMuscleVol).map(([k, o]) => ({ x: fmtDate(k), y: Math.round(o[trendMuscle] || 0), tip: `Week of ${fmtDate(k)} · ${fmtNum(o[trendMuscle] || 0)} ${S.s.settings.unit} · ${(weekMuscle[k] || {})[trendMuscle] || 0} sets` }));
+    const trainedMuscles = S.s.muscles.filter((m) => Object.values(weekMuscle).some((o) => o[m]));
 
     // completion by weekday (idea 4): average of each weekday's completion in range
     const wd = S.DAYS.map((d) => ({ d, sum: 0, n: 0 }));
@@ -123,6 +134,9 @@
       h('section.card.glass.wide-chart', [h('div.card-head', [h('h3', 'Completion'), pick(compRange, [['30', '30 days'], ['60', '60 days'], ['month', 'This month'], ['100', '100 days'], ['start', 'From start']], (v) => { compRange = v; GT.app.rerender(); })]),
         lineChart(comp, { min: 0, max: 100, height: 190, xLabels: true, unit: '%', empty: 'Not enough data in this range' })]),
       h('section.card.glass', [h('div.card-head', [h('h3', 'Weekly volume'), h('small.muted', S.s.settings.unit)]), lineChart(volPts, { min: 0, height: 130, xLabels: true, empty: 'Log a couple of weeks to see this' })]),
+      // volume for one muscle per week (pick the muscle)
+      h('section.card.glass', [h('div.card-head', [h('h3', 'Volume per muscle · week'), pick(trendMuscle, (trainedMuscles.length ? trainedMuscles : [trendMuscle]).map((m) => [m, m]), (v) => { trendMuscle = v; GT.app.rerender(); })]),
+        lineChart(mvPts, { min: 0, height: 130, xLabels: true, unit: ' ' + S.s.settings.unit, empty: 'Log a couple of weeks of this muscle to see a trend' })]),
       // sets per muscle per week, coloured against the target band (tap the band to change it)
       h('section.card.glass', [h('div.card-head', [h('h3', 'Sets per muscle · week'), h('button.chip', { onclick: editBand, 'aria-label': 'Change target' }, `target ${band.lo}–${band.hi}`)]),
         setRows.length ? h('div.bars-wide', barList(setRows.map((x) => ({ label: x.m, value: x.v, cls: bandCls(x.v), display: `${x.v.toFixed(1)} ${bandTag(x.v)}` })))) : h('p.muted.small', 'Log some workouts to see this.'),
@@ -241,11 +255,11 @@
     const monthName = (k) => S.parseKey(k + '-01').toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
     const prBody = () => {
       if (!prs.length) return h('p.muted.small', 'No new records in this range yet.');
-      if (prView === 'daily') return h('div.daylist', prs.slice(-12).reverse().map((p) => h('button.dayrow', { onclick: () => detail(p.id) }, [h('span.mono.muted.prdate', fmtDate(p.date)), h('div.grow', h('strong', S.ex(p.id).name)), h('span.mono.small', `${fmtW(p.w)}×${p.r}`)])));
+      if (prView === 'daily') return h('div.daylist', prs.slice(-12).reverse().map((p) => h('button.dayrow', { onclick: () => detail(p.id) }, [h('span.mono.muted.prdate', fmtDate(p.date)), h('div.grow', h('strong', S.ex(p.id).name)), h('span.mono.small', `${p.r}×${fmtW(p.w)}`)])));
       const groups = prView === 'weekly' ? prGroups(weekOf, (k) => `Week of ${fmtDate(k)}`) : prGroups((d) => d.slice(0, 7), monthName);
       return h('div.daylist', groups.slice(0, 12).map((gp) => h('div.pr-period', [
         h('div.row.between', [h('strong', gp.label), h('span.pill', `${gp.items.length} PR${gp.items.length > 1 ? 's' : ''}`)]),
-        h('div.chips.tight', gp.items.map((p) => h('button.chip.sm', { onclick: () => detail(p.id) }, [S.ex(p.id).name, h('span.mono.muted', ` ${fmtW(p.w)}×${p.r}`)])))
+        h('div.chips.tight', gp.items.map((p) => h('button.chip.sm', { onclick: () => detail(p.id) }, [S.ex(p.id).name, h('span.mono.muted', ` ${p.r}×${fmtW(p.w)}`)])))
       ])));
     };
     const prWrap = h('div.pr-wrap');
@@ -284,10 +298,11 @@
     const delta = (a, b) => (a ? `${b >= a ? '+' : ''}${Math.round(((b - a) / a) * 100)}%` : b ? 'new' : '—');
     const signed = (n) => `${n >= 0 ? '+' : ''}${n}`;
 
-    // deload check: last 2 full weeks vs the 2 before — volume up while completion or strength slips
+    // deload check: last 2 full weeks vs the 2 before — work (sets) up while completion or strength slips.
+    // Uses set counts, not volume.
     const W = (k) => { const s0 = S.addDays(thisMon, -7 * k); return wkStats(s0, S.addDays(s0, 6)); };
     const [w1, w2, w3, w4] = [W(1), W(2), W(3), W(4)];
-    const volRecent = w1.volume + w2.volume, volBefore = w3.volume + w4.volume;
+    const volRecent = w1.sets + w2.sets, volBefore = w3.sets + w4.sets;
     const compRecent = (w1.completion + w2.completion) / 2, compBefore = (w3.completion + w4.completion) / 2;
     const strengthDown = (() => { // exercises whose best e1RM fell from weeks 3–4 to weeks 1–2
       const best = (a, b) => { const o = {}; Object.values(S.s.workouts).filter((w) => w.date >= a && w.date <= b).forEach((w) => w.entries.filter(S.entryLogged).forEach((e) => { const v = Math.max(0, ...S.doneSets(e).map((st) => S.e1rm(+st.w, +st.r))); o[e.exId] = Math.max(o[e.exId] || 0, v); })); return o; };
@@ -299,6 +314,57 @@
     const slipping = compBefore - compRecent >= 10 || (strengthDown.of >= 3 && strengthDown.down / strengthDown.of >= 0.5);
     const deload = enoughData && volUp && slipping;
 
+
+    // ---- A. progressive overload this week: latest session vs the one before it ----
+    const overload = { up: [], held: [], down: [] };
+    Object.values(S.s.exercises).forEach((ex) => {
+      const hst = S.history(ex.id); const cur = hst.find((x) => x.date >= thisMon && x.date <= t); if (!cur) return;
+      const prevS = hst.find((x) => x.date < cur.date); if (!prevS) return;
+      const a = topW(prevS), b = topW(cur);
+      (b > a ? overload.up : b < a ? overload.down : overload.held).push({ id: ex.id, a, b });
+    });
+    const ovTotal = overload.up.length + overload.held.length + overload.down.length;
+
+    // ---- B. stalled: top weight hasn't gone up in 3+ sessions (trained in the last 30 days) ----
+    const stalled = Object.values(S.s.exercises).map((ex) => {
+      const hst = S.history(ex.id).slice().reverse(); if (hst.length < 4 || daysSince(hst[hst.length - 1].date) > 30) return null;
+      let best = -1, since = 0;
+      hst.forEach((x) => { const w = topW(x); if (w > best) { best = w; since = 0; } else since++; });
+      return since >= 3 ? { id: ex.id, n: since, w: best } : null;
+    }).filter(Boolean).sort((a, b) => b.n - a.n);
+
+    // ---- C. drop-set usage (D labels), last 28 days — counted, never added to volume ----
+    const d28 = S.addDays(t, -27); let dSets = 0, allSets = 0; const dSessions = new Set(); const dBy = {};
+    Object.values(S.s.workouts).filter((w) => w.date >= d28 && w.date <= t).forEach((w) => w.entries.filter(S.entryLogged).forEach((e) => S.doneSets(e).forEach((st) => {
+      allSets++; if (!st.d) return; dSets++; dSessions.add(w.date + e.exId); dBy[e.exId] = (dBy[e.exId] || 0) + 1;
+    })));
+    const dTop = Object.entries(dBy).sort((a, b) => b[1] - a[1]).slice(0, 5);
+
+    // ---- D. bodyweight vs strength, weekly, both as % change from the start ----
+    // strength index = average over exercises trained that week of (that week's top weight ÷ the exercise's first top weight)
+    const firstTop = {}; const wkStrength = {};
+    Object.values(S.s.workouts).filter((w) => S.hasWorkout(w.date)).sort((a, b) => a.date.localeCompare(b.date)).forEach((w) => w.entries.filter(S.entryLogged).forEach((e) => {
+      const ds = S.doneSets(e); if (!ds.length) return; const tw = Math.max(...ds.map((st) => +st.w)); if (!(tw > 0)) return;
+      if (firstTop[e.exId] === undefined) firstTop[e.exId] = tw;
+      const wk = weekOf(w.date); (wkStrength[wk] = wkStrength[wk] || []).push(tw / firstTop[e.exId]);
+    }));
+    const bwKeys = Object.keys(S.s.body.logs).filter((d) => Number(S.s.body.logs[d].Weight) > 0).sort();
+    const bwAt = (d) => { const k = bwKeys.filter((x) => x <= S.addDays(d, 6)).pop(); return k ? Number(S.s.body.logs[k].Weight) : null; };
+    const bw0 = bwKeys.length ? Number(S.s.body.logs[bwKeys[0]].Weight) : null;
+    const wkKeys = Object.keys(wkStrength).sort();
+    const strSeries = wkKeys.map((k) => ({ k, y: Math.round((wkStrength[k].reduce((a, b) => a + b, 0) / wkStrength[k].length - 1) * 1000) / 10 }));
+    const bwSeries = bw0 ? wkKeys.map((k) => ({ k, y: bwAt(k) })).filter((p) => p.y).map((p) => ({ k: p.k, y: Math.round((p.y / bw0 - 1) * 1000) / 10 })) : [];
+    const lastOf = (arr) => (arr.length ? arr[arr.length - 1].y : null);
+
+    // ---- E. split comparison: workouts grouped by the split they were done under ----
+    const bySplit = {};
+    Object.values(S.s.workouts).filter((w) => S.hasWorkout(w.date)).forEach((w) => {
+      const id = w.source.splitId || S.s.activeSplit; const g = (bySplit[id] = bySplit[id] || { n: 0, sets: 0, vol: 0, prs: 0, first: w.date, last: w.date });
+      const lg = w.entries.filter(S.entryLogged); g.n++; g.sets += lg.reduce((a, e) => a + S.doneSets(e).length, 0); g.vol += lg.reduce((a, e) => a + S.volumeOf(S.doneSets(e)), 0);
+      g.first = w.date < g.first ? w.date : g.first; g.last = w.date > g.last ? w.date : g.last;
+    });
+    prsAll.forEach((p) => { const w = S.s.workouts[p.date]; const id = (w && w.source.splitId) || S.s.activeSplit; if (bySplit[id]) bySplit[id].prs++; });
+    const splitRows = Object.entries(bySplit).map(([id, g]) => ({ id, name: S.s.splits[id] ? S.s.splits[id].name : 'Deleted split', ...g })).sort((a, b) => a.first.localeCompare(b.first));
 
     // 5. rep ranges
     const buckets = [['1–5', 1, 5], ['6–10', 6, 10], ['11–15', 11, 15], ['15+', 16, 999]].map(([l, lo, hi]) => ({ l, n: 0, lo, hi }));
@@ -320,6 +386,19 @@
         h('div.compare', [['Workouts', prev.workouts, cur.workouts, signed(cur.workouts - prev.workouts)], ['Sets', prev.sets, cur.sets, delta(prev.sets, cur.sets)], ['Volume', prev.volume, cur.volume, delta(prev.volume, cur.volume)], ['PRs', prev.prs, cur.prs, signed(cur.prs - prev.prs)]]
           .map(([l, x, y, d]) => h('div.cmp-row', [h('span', l), h('span.mono.muted', fmtNum(x)), h('span.mono', fmtNum(y)), h('span.mono.' + (y >= x ? 'up' : 'down'), d)]))),
         h('small.muted.block.card-foot', skipTop.length ? `Skipped this week: ${skipTop.map(([id, n]) => S.ex(id).name + (n > 1 ? ` ×${n}` : '')).join(', ')}` : 'Nothing skipped this week so far.')]),
+      // progressive overload: did each exercise's top weight go up vs its previous session?
+      h('section.card.glass', [h('div.card-head', [h('h3', 'Progressive overload'), h('small.muted', 'this week vs previous session')]),
+        ovTotal ? [
+          h('div.grid3', [mini(String(overload.up.length), 'went up'), mini(String(overload.held.length), 'held'), mini(String(overload.down.length), 'dropped')]),
+          h('div.goal-bar', [h('div', h('b', { style: { width: Math.round((overload.up.length / ovTotal) * 100) + '%' } })), h('small.muted.mono', `${Math.round((overload.up.length / ovTotal) * 100)}% moved up`)]),
+          overload.up.length ? h('div.chips.tight', overload.up.map((x) => h('button.chip.sm.up-chip', { onclick: () => detail(x.id) }, [S.ex(x.id).name, h('span.mono.muted', ` ${fmtW(x.a)}→${fmtW(x.b)}`)]))) : null,
+          overload.down.length ? h('div.chips.tight', overload.down.map((x) => h('button.chip.sm.down-chip', { onclick: () => detail(x.id) }, [S.ex(x.id).name, h('span.mono.muted', ` ${fmtW(x.a)}→${fmtW(x.b)}`)]))) : null
+        ] : h('p.muted.small', 'Log an exercise this week that you have done before to see this.')]),
+      // stalled: top weight flat for 3+ sessions
+      h('section.card.glass', [h('div.card-head', [h('h3', 'Stalled exercises'), h('small.muted', 'no weight increase in 3+ sessions')]),
+        stalled.length ? h('div.daylist', stalled.slice(0, 8).map((x) => h('button.dayrow', { onclick: () => detail(x.id) }, [h('div.grow', h('strong', S.ex(x.id).name)), h('span.mono.small', `${x.n} sessions · best ${fmtW(x.w)} ${unit}`)])))
+          : h('p.muted.small', 'Nothing stalled — every recent exercise has moved up within its last 3 sessions.'),
+        stalled.length ? h('small.muted.block.card-foot', 'Try +1–2 reps at the same weight, a small weight jump, or a variation.') : null]),
       h('section.card.glass', [h('div.card-head', [h('h3', 'Best week'), h('small.muted', 'all time')]),
         bestVol ? h('div.bestweek', [
           h('div', [h('small.eyebrow', 'Volume'), GT.ui.num(Math.round(bestVol.vol), ' ' + unit, 0, 'strong.mono'), h('small.muted', `week of ${fmtDate(bestVol.k)}`)]),
@@ -337,6 +416,25 @@
         skipRows.length ? barList(skipRows.map((x) => ({ label: S.ex(x.id).name, value: x.n / x.of, display: `${x.n}/${x.of}` }))) : h('p.muted.small', 'Nothing skipped — every planned exercise got done.')]),
       h('section.card.glass', [h('div.card-head', [h('h3', 'Most swapped'), h('small.muted', 'times')]),
         swapRows.length ? h('div.daylist', swapRows.map(([k, n]) => { const [a, b] = k.split('>'); return h('div.dayrow', [h('div.grow', [h('strong', S.ex(a).name), h('small.muted.block', `→ ${S.ex(b).name}`)]), h('span.mono', `${n}×`)]); })) : h('p.muted.small', 'No swaps in this range.')]),
+      // drop-set usage (the D label) — how often, and where
+      h('section.card.glass', [h('div.card-head', [h('h3', 'Drop-set usage'), h('small.muted', 'last 28 days')]),
+        dSets ? [
+          h('div.grid3', [mini(String(dSets), 'D sets'), mini(String(dSessions.size), 'exercise sessions'), mini(Math.round((dSets / Math.max(1, allSets)) * 100) + '%', 'of all sets')]),
+          barList(dTop.map(([id, n]) => ({ label: S.ex(id).name, value: n, display: `${n}×`, color: 'var(--drop)', cls: 'drop' })))
+        ] : h('p.muted.small', 'No sets labelled D in the last 28 days.')]),
+      // bodyweight vs strength, both as % change from where you started
+      h('section.card.glass', [h('div.card-head', [h('h3', 'Bodyweight vs strength'), h('small.muted', '% change from start')]),
+        strSeries.length >= 2 ? [
+          GT.ui.multiLine([{ name: 'Strength', color: 'var(--accent)', pts: strSeries }, ...(bwSeries.length >= 2 ? [{ name: 'Bodyweight', color: 'var(--hl)', pts: bwSeries }] : [])], { height: 140, empty: 'Needs 2+ weeks of logs' }),
+          h('div.legend-row', [h('span', [h('i.dot', { style: { background: 'var(--accent)' } }), ` Strength ${lastOf(strSeries) >= 0 ? '+' : ''}${lastOf(strSeries)}%`]),
+            bwSeries.length ? h('span', [h('i.dot', { style: { background: 'var(--hl)' } }), ` Bodyweight ${lastOf(bwSeries) >= 0 ? '+' : ''}${lastOf(bwSeries)}%`]) : h('span.muted', 'Log weight in Body to add it here')]),
+          h('small.muted.block.card-foot', 'Strength = each exercise’s top weight vs your first session with it, averaged per week. Holding strength while weight drops is a good cut.')
+        ] : h('p.muted.small', 'Needs 2+ weeks of logs.')]),
+      // split comparison
+      h('section.card.glass', [h('div.card-head', [h('h3', 'Split comparison'), h('small.muted', 'all time')]),
+        splitRows.length >= 2 ? h('div.compare', [h('div.cmp-row.cmp-head', [h('span', 'Split'), h('span.mono.muted', 'workouts'), h('span.mono.muted', 'sets / wk-out'), h('span.mono.muted', 'PRs')]),
+          ...splitRows.map((r) => h('div.cmp-row', [h('span', r.name), h('span.mono', String(r.n)), h('span.mono', (r.sets / r.n).toFixed(1)), h('span.mono', String(r.prs))]))])
+          : h('p.muted.small', splitRows.length ? `All ${splitRows[0].n} logged workouts so far are under “${splitRows[0].name}”. Once you train with another split, they’re compared here.` : 'No workouts yet.')]),
       h('section.card.glass', [h('div.card-head', [h('h3', 'Rep ranges'), h('small.muted', `${totalSets} sets`)]),
         barList(buckets.map((b) => ({ label: b.l + ' reps', value: b.n, display: totalSets ? Math.round((b.n / totalSets) * 100) + '%' : '—' })))]),
       // muscles that have gone quiet
@@ -348,13 +446,13 @@
       // deload check
       h('section.card.glass', [h('div.card-head', [h('h3', 'Deload check'), h('span.pill' + (deload ? '.warn' : ''), !enoughData ? 'needs 4 weeks' : deload ? 'consider a deload' : 'all good')]),
         enoughData ? h('div.compare', [
-          ['Volume', fmtNum(volBefore), fmtNum(volRecent), delta(volBefore, volRecent), volRecent >= volBefore],
+          ['Sets', fmtNum(volBefore), fmtNum(volRecent), delta(volBefore, volRecent), volRecent >= volBefore],
           ['Completion', Math.round(compBefore) + '%', Math.round(compRecent) + '%', signed(Math.round(compRecent - compBefore)), compRecent >= compBefore],
           ['Lifts down', '', `${strengthDown.down}/${strengthDown.of}`, '', strengthDown.down * 2 < strengthDown.of || !strengthDown.of]
         ].map(([l, x, y, d, good]) => h('div.cmp-row', [h('span', l), h('span.mono.muted', x), h('span.mono', y), h('span.mono.' + (good ? 'up' : 'down'), d)]))) : null,
         h('small.muted.block.card-foot', !enoughData ? 'Compares your last 2 weeks with the 2 before once you have 4 weeks logged.'
-          : deload ? 'Volume is climbing while completion or strength is slipping. A lighter week (about half the sets) usually helps you bounce back.'
-          : 'Last 2 weeks vs the 2 before. Volume and performance are moving together.')])
+          : deload ? 'Sets are climbing while completion or strength is slipping. A lighter week (about half the sets) usually helps you bounce back.'
+          : 'Last 2 weeks vs the 2 before. Work and performance are moving together.')])
     );
   }
 
@@ -408,7 +506,7 @@
     // best weight lifted for at least N reps (idea 1)
     const repBest = [6, 8, 10, 12].map((n) => { let best = null; hist.forEach((x) => x.sets.forEach((st) => { if (st.r >= n && (!best || st.w > best.w)) best = { w: st.w, r: st.r, date: x.date }; })); return [n, best]; });
     // --- extra analysis (oldest → newest in `hist`) ---
-    const sessBest = hist.map((x) => ({ date: x.date, e: Math.max(...x.sets.map((st) => S.e1rm(st.w, st.r))), vol: x.sets.reduce((a, st) => a + st.w * st.r, 0) }));
+    const sessBest = hist.map((x) => ({ date: x.date, e: Math.max(...x.sets.map((st) => S.e1rm(st.w, st.r))), vol: S.volumeOf(x.sets) }));
     // progress rate: least-squares slope of session-best e1RM over time, as % of the average per 30 days
     let ratePerMonth = null;
     const spanDays = sessBest.length ? (S.parseKey(sessBest[sessBest.length - 1].date) - S.parseKey(sessBest[0].date)) / 864e5 : 0;
@@ -434,11 +532,15 @@
       : `Stay at ${fmtW(topW)} ${S.s.settings.unit} and aim for ${targetReps} reps on every set, then add ${S.s.settings.progression} ${S.s.settings.unit}.`;
     const plateauNote = sessionsSincePR >= 4 ? `No new best in ${sessionsSincePR} sessions${lastPR ? ` (last PR ${fmtDate(lastPR)})` : ''} — try a rep-range change or a variation.` : null;
 
-    let metric = 'top';
+    // weight at your usual rep count (e.g. 12) — the default chart
+    const N = usualReps(hist);
+    const repTrend = hist.map((x) => weightAt(x, N)).filter((v) => v !== null);
+    const repChange = repTrend.length >= 2 ? repTrend[repTrend.length - 1] - repTrend[0] : null;
+    let metric = 'rep';
     const wrap = h('div');
     const draw = () => {
       wrap.innerHTML = '';
-      const val = (x) => metric === 'e1rm' ? Math.max(...x.sets.map((st) => S.e1rm(st.w, st.r))) : metric === 'top' ? Math.max(...x.sets.map((st) => st.w)) : x.sets.reduce((a, st) => a + st.w * st.r, 0);
+      const val = (x) => metric === 'rep' ? weightAt(x, N) : metric === 'e1rm' ? Math.max(...x.sets.map((st) => S.e1rm(st.w, st.r))) : metric === 'top' ? Math.max(...x.sets.map((st) => st.w)) : S.volumeOf(x.sets);
       GT.ui.append(wrap, [
         h('div.grid3', [mini(String(pr.sessions), 'sessions'), mini(ago === 0 ? 'Today' : ago === 1 ? '1 day' : `${ago} days`, 'since last'), mini(fmtW(pr.best1rm.v), 'best e1RM')]),
         h('div.grid3', [
@@ -448,16 +550,17 @@
         ]),
         h('div.ex-note', [h('small.eyebrow', 'Next target'), h('span', hint)]),
         plateauNote ? h('div.ex-note.warn', [h('small.eyebrow', 'Plateau'), h('span', plateauNote)]) : null,
-        h('div.seg.mini', [['top', 'Top set'], ['e1rm', 'Est. 1RM'], ['vol', 'Volume']].map(([k, l]) => h('button' + (metric === k ? '.on' : ''), { onclick: () => { metric = k; draw(); } }, l))),
-        lineChart(hist.map((x) => ({ x: fmtDate(x.date), y: val(x), tip: `${fmtDate(x.date)} · ${fmtW(val(x))} ${S.s.settings.unit}` })), { height: 150, xLabels: true }),
+        h('div.ex-note', [h('small.eyebrow', `Weight at ${N} reps`), h('span', repChange === null ? 'Needs 2+ sessions at this rep count.' : `${fmtW(repTrend[0])} → ${fmtW(repTrend[repTrend.length - 1])} ${S.s.settings.unit} (${repChange >= 0 ? '+' : ''}${fmtW(repChange)}) over ${repTrend.length} sessions`)]),
+        h('div.seg.mini', [['rep', `@${N} reps`], ['top', 'Top set'], ['e1rm', 'Est. 1RM'], ['vol', 'Volume']].map(([k, l]) => h('button' + (metric === k ? '.on' : ''), { onclick: () => { metric = k; draw(); } }, l))),
+        lineChart(hist.map((x) => ({ x: fmtDate(x.date), y: val(x), tip: val(x) === null ? `${fmtDate(x.date)} · no set at ${N}+ reps` : `${fmtDate(x.date)} · ${fmtW(val(x))} ${S.s.settings.unit}` })), { height: 150, xLabels: true }),
         h('p.section-label', 'Best weight by reps'),
         h('div.repbest', repBest.map(([n, b]) => h('div', [h('small', `${n}+ reps`), h('strong.mono', b ? `${fmtW(b.w)}` : '—'), h('small.muted', b ? fmtDate(b.date) : '')]))),
         h('p.section-label', 'Best set ever'),
         h('div.ex-note', [h('strong.mono', `${fmtW(pr.bestSet.w)} ${S.s.settings.unit} × ${pr.bestSet.r}`), h('small.muted', `${fmtW(pr.bestSet.v)} ${S.s.settings.unit} in one set · ${fmtDate(pr.bestSet.date)}`)]),
         h('p.section-label', 'Last 3 sessions'),
-        h('div.last3', hist.slice(-3).reverse().map((x) => h('div', [h('small.muted', fmtDate(x.date)), ...x.sets.map((st) => h('span.mono.small', `${st.r}×${fmtW(st.w)}`))]))), // reps×weight, same as History
+        h('div.last3', hist.slice(-3).reverse().map((x) => h('div', [h('small.muted', fmtDate(x.date)), h('span.mono.small', setsLine(x.sets, `${ex.name} · ${fmtDate(x.date)}`))]))), // reps×weight, small D on drop-set-labelled sets
         h('p.section-label', 'History'),
-        h('div.daylist', hist.slice().reverse().slice(0, 30).map((x) => h('div.dayrow', [h('span.muted', fmtDate(x.date, { day: 'numeric', month: 'short', year: '2-digit' })), h('span.mono.small.sets', x.sets.map((st) => `${st.r}×${fmtW(st.w)}`).join('  '))])))
+        h('div.daylist', hist.slice().reverse().slice(0, 30).map((x) => h('div.dayrow', [h('span.muted', fmtDate(x.date, { day: 'numeric', month: 'short', year: '2-digit' })), h('span.mono.small.sets', setsLine(x.sets, `${ex.name} · ${fmtDate(x.date)}`))])))
       ]);
     };
     draw();

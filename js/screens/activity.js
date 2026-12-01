@@ -4,7 +4,7 @@
 (function () {
   'use strict';
   const GT = (window.GT = window.GT || {});
-  const { h, icon, muscleColor, fmtW, fmtDate, fmtNum } = GT.ui;
+  const { h, icon, muscleColor, fmtW, fmtDate, fmtNum, setsLine } = GT.ui;
   const S = GT.store;
 
   let month = null;      // 'YYYY-MM'
@@ -89,17 +89,17 @@
     const rows = [];
     planned.forEach((p, i) => {
       const e = entries.find((x) => x.planIdx === i && S.entryLogged(x));
-      const sets = e ? S.doneSets(e).map((st) => `${st.r}×${fmtW(st.w)}`).join(' · ') : '';
+      const sets = e ? setsLine(S.doneSets(e), `${S.ex(e.exId).name} · ${fmtDate(date)}`) : '';
       if (e && e.swappedFrom) rows.push(row('sub', '↪', S.ex(e.exId).name, `Substituted for ${S.ex(p.exId).name}`, sets, S.ex(e.exId).muscle));
       else if (e) rows.push(row('ok', '✓', S.ex(p.exId).name, null, sets, S.ex(p.exId).muscle));
       else rows.push(row('no', '○', S.ex(p.exId).name, null, date > S.todayKey() ? 'Upcoming' : 'Not logged', S.ex(p.exId).muscle));
     });
-    entries.filter((e) => e.planIdx === null && S.entryLogged(e)).forEach((e) => rows.push(row('extra', '+', S.ex(e.exId).name, 'Extra exercise', S.doneSets(e).map((st) => `${st.r}×${fmtW(st.w)}`).join(' · '), S.ex(e.exId).muscle)));
+    entries.filter((e) => e.planIdx === null && S.entryLogged(e)).forEach((e) => rows.push(row('extra', '+', S.ex(e.exId).name, 'Extra exercise', setsLine(S.doneSets(e), `${S.ex(e.exId).name} · ${fmtDate(date)}`), S.ex(e.exId).muscle)));
     const logged = entries.filter(S.entryLogged);
     const vol = logged.reduce((a, e) => a + S.volumeOf(S.doneSets(e)), 0);
     const c = S.completion(date); const prs = S.prsOn(date).length; const subs = logged.filter((e) => e.swappedFrom).length;
     return h('section.card.glass.dayd', { id: 'dayd' }, [
-      h('div.row.between', [h('div', [h('strong', fmtDate(date, { weekday: 'long', day: 'numeric', month: 'long' })), h('small.muted.block', w && w.source.type !== 'plan' ? `${S.weekday(date)} swapped with ${w.source.label}` : S.dayLabel(date))]), c !== null ? h('span.pill.' + (c >= 100 ? 'ok' : c > 0 ? 'live' : 'idle'), c + '%') : S.s.omitted[date] ? h('span.pill.rest', 'Omitted') : null]),
+      h('div.row.between', [h('div', [h('strong', fmtDate(date, { weekday: 'long', day: 'numeric', month: 'long' })), h('small.muted.block', w && w.source.type !== 'plan' ? `${S.weekday(date)} swapped with ${w.source.label}` : S.dayLabel(date))]), c !== null ? h('span.pill.' + (c >= 100 ? 'ok' : c > 0 ? 'live' : 'idle'), c + '%') : S.dayStatus(date) === 'omitted' ? h('span.pill.rest', 'Omitted') : null]),
       h('div.chips.tight', [chip(logged.length, 'exercises'), chip(fmtNum(vol), S.s.settings.unit), chip(prs, 'PRs'), subs ? chip(subs, 'swaps') : null]),
       rows.length ? h('div.daylist', rows) : h('p.muted', 'Rest day — nothing planned.'),
       h('button.btn.ghost.wide', { onclick: () => { GT.app.logDate = date; GT.app.go('log'); } }, [icon('edit', 16), 'Open in Log'])

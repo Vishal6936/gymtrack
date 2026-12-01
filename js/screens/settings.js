@@ -85,6 +85,11 @@
         h('label.field-label', 'Second tone'),
         h('div.dots-pick', Object.entries(GT.ui.HIGHLIGHTS).map(([k, c]) => h('button' + (st.highlight === k ? '.on' : ''), { style: { '--sw': c }, onclick: () => set({ highlight: k }), 'aria-label': k }, h('span', k))))
       ]) : null,
+      // the D (drop set) label colour, independent of the theme
+      h('div.card.glass', [
+        h('label.field-label', 'Drop-set “D” colour'),
+        h('div.dots-pick', Object.entries(GT.ui.DROP_COLORS).map(([k, c]) => h('button' + ((st.dColor || 'orange') === k ? '.on' : ''), { style: { '--sw': c }, onclick: () => set({ dColor: k }), 'aria-label': k }, h('span', k))))
+      ]),
       h('div.card.glass', [toggle('Celebration effects', 'Sparks when you tick an exercise or hit a PR, confetti when the day reaches 100%', 'effects')])
     );
   }
@@ -144,7 +149,7 @@
   function data(root) {
     const st = S.s.settings;
     const fileIn = h('input', { type: 'file', accept: '.json,application/json', style: { display: 'none' }, onchange: async (e) => { const f = e.target.files[0]; if (!f) return; restore(await f.text()); } });
-    const ta = h('textarea.field.mono.small', { rows: 5, placeholder: 'Or paste a GymTrack backup (v1 or v2) here…' });
+    const ta = h('textarea.field.mono.small', { rows: 5, placeholder: 'Or paste a GymTrack backup (v1, v2 or v3) here…' });
     root.append(
       h('div.card.glass', [
         h('p.small', 'Your data lives only on this phone. Export a copy regularly — it is your only backup.'),

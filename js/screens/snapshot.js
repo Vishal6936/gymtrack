@@ -51,7 +51,7 @@
   function snapCard(id, date) {
     const ex = S.ex(id); const all = S.history(id); const isOpen = open === id;
     const last = all.find((x) => x.date <= date);
-    const vol = (x) => x.sets.reduce((a, st) => a + st.w * st.r, 0);
+    const vol = (x) => S.volumeOf(x.sets); // one shared formula (the D label never changes it)
     // "+5% vs last": latest session's volume vs the session before it
     const li = last ? all.indexOf(last) : -1; const before = li >= 0 ? all[li + 1] : null;
     const delta = last && before && vol(before) ? Math.round(((vol(last) - vol(before)) / vol(before)) * 100) : null;
@@ -76,7 +76,9 @@
     all.forEach((x) => x.sets.forEach((st, i) => { if (st.w * st.r >= best.v && st.w > 0) best = { v: st.w * st.r, date: x.date, i }; }));
     // only as many set columns as this exercise has ever had, so 4–5 sets fit without scrolling
     const cols = Math.max(1, ...all.map((x) => x.sets.length));
-    const table = h('table.htable.aligned', [
+    // Narrow by default; 5+ set columns switch to an even denser size. The table
+    // only scrolls sideways if it truly can't fit, and then the date column stays put.
+    const table = h('table.htable.aligned' + (cols >= 5 ? '.dense' : ''), { style: { minWidth: (46 + cols * (cols >= 5 ? 50 : 56)) + 'px' } }, [
       h('colgroup', [h('col.c-date'), ...Array.from({ length: cols }, () => h('col'))]),
       h('thead', h('tr', [h('th', ''), ...Array.from({ length: cols }, (_, i) => h('th', `S${i + 1}`))])),
       h('tbody', hist.map((x) => {
@@ -85,7 +87,7 @@
         // tap a date to open that day in Activity
         // one line everywhere: "12 Nov" and "12×35" (reps×kg)
         return h('tr', [h('td.d' + (trend ? '.' + trend : ''), { onclick: () => GT.activity.openDate(x.date), title: 'Open in Activity' }, fmtDate(x.date)),
-          ...Array.from({ length: cols }, (_, i) => { const st = x.sets[i]; return h('td' + (best.date === x.date && best.i === i ? '.best' : ''), st ? `${st.r}×${fmtW(st.w)}` : '—'); })]);
+          ...Array.from({ length: cols }, (_, i) => { const st = x.sets[i]; return h('td' + (best.date === x.date && best.i === i ? '.best' : '') + (st && st.d ? '.dcell' : ''), st ? [`${st.r}×${fmtW(st.w)}`, st.d ? h('span.dbadge', 'D') : null] : '—'); })]); // D cells: tinted + corner badge, no extra width
       }))
     ]);
     const pts = all.slice().reverse().map((x) => ({ x: fmtDate(x.date), y: vol(x), tip: `${fmtDate(x.date)} · ${fmtNum(vol(x))} ${S.s.settings.unit}` }));

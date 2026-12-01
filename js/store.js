@@ -65,7 +65,7 @@
 
   function blankState() {
     return {
-      v: 2,
+      v: 3,
       settings: {
         unit: 'kg', dist: 'cm', theme: 'pearl-gold', accent: 'pearl', highlight: 'gold', progression: 2.5,
         restSec: 90, autoRest: true, sound: true, vibrate: true, keepAwake: true, effects: true,
@@ -73,7 +73,12 @@
       },
       muscles: DEFAULT_MUSCLES.slice(),
       exercises: {},     // id -> { id, name, muscle }
-      plan: {},          // weekday -> { name, muscles[], items[{ exId, sets, reps }] }
+      // Weekly splits. Each split has its own 7-day plan; one split is active.
+      // state.plan (non-enumerable getter, see attachPlan) always points at the
+      // active split's plan, so the rest of the app can keep reading S.s.plan.
+      // "Original split" = the built-in default plan (what a reset gives you).
+      splits: { original: { id: 'original', name: 'Original split', plan: {} } },
+      activeSplit: 'original',
       routines: {},      // id -> { id, name, items[] }  (e.g. "Arms Annihilation")
       timer: {
         selected: 'default', countdownSec: 60,
@@ -85,11 +90,23 @@
       meta: { createdAt: Date.now(), importedV1At: null }
     };
   }
+  // Makes s.plan an alias for the active split's weekday plan. It is
+  // non-enumerable, so JSON backups store the plan only once (inside splits).
+  function attachPlan(s) {
+    Object.defineProperty(s, 'plan', {
+      configurable: true, enumerable: false,
+      get() { return s.splits[s.activeSplit].plan; },
+      set(v) { s.splits[s.activeSplit].plan = v; }
+    });
+    return s;
+  }
+  function blank() { return attachPlan(blankState()); }
 
-  function seedDefaults(s) {
+  // Fills a plan (default: the active split's) with the built-in default week.
+  function seedDefaults(s, plan = s.plan) {
     DAYS.forEach((day) => {
       const [name, muscles, names] = DEFAULT_PLAN[day];
-      s.plan[day] = { name, muscles, items: names.map((n) => ({ exId: ensureExercise(s, n).id, sets: 3, reps: 12 })) };
+      plan[day] = { name, muscles, items: names.map((n) => ({ exId: ensureExercise(s, n).id, sets: 3, reps: 12 })) };
     });
   }
 
@@ -136,8 +153,15 @@
   // Every change is written to localStorage immediately (so closing the app
   // a split-second after typing loses nothing); the IndexedDB copy follows
   // a moment later in the background.
+  // Logging on an omitted day turns it back into a normal day (counts for streak).
+  function clearLoggedOmits() {
+    const cleared = Object.keys(state.omitted).filter((d) => hasWorkout(d));
+    cleared.forEach((d) => delete state.omitted[d]);
+    return cleared;
+  }
   function save() {
     firstMemo.n = -1; // a new log may change the first-workout date
+    clearLoggedOmits();
     const json = JSON.stringify(state);
     try { localStorage.setItem(LS_KEY, json); } catch (_) { GT.ui && GT.ui.toast('Storage is full — export a backup', 'error'); }
     clearTimeout(saveTimer);
@@ -158,13 +182,14 @@
     if (raw) {
       state = normalize(JSON.parse(raw));
     } else {
-      state = blankState();
+      state = blank();
       // First run on the same origin as v1? Migrate automatically.
       const v1 = localStorage.getItem(V1_KEY);
       if (v1) { try { state = importV1(JSON.parse(v1)); } catch (e) { console.warn('v1 migration failed', e); seedDefaults(state); } }
       else seedDefaults(state);
       flushNow();
     }
+    if (clearLoggedOmits().length) flushNow();
     freezePastDays();
     // Ask the browser not to evict our data under storage pressure.
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
@@ -175,13 +200,48 @@
   function normalize(s) {
     const b = blankState();
     s.settings = Object.assign(b.settings, s.settings || {});
-    ['muscles', 'exercises', 'plan', 'routines', 'timer', 'workouts', 'omitted', 'body', 'meta'].forEach((k) => { if (!s[k]) s[k] = b[k]; });
+    // v2 → v3: your weekly plan becomes "Updated split 1" (active), and the
+    // built-in default week is added as "Original split" (same as a fresh reset).
+    const own = Object.getOwnPropertyDescriptor(s, 'plan');
+    let seedOriginal = false;
+    if (!s.splits) {
+      const old = own && own.enumerable ? s.plan : null;
+      delete s.plan;
+      s.splits = { 'updated-1': { id: 'updated-1', name: 'Updated split 1', plan: old || {} }, original: { id: 'original', name: 'Original split', plan: {} } };
+      s.activeSplit = 'updated-1';
+      seedOriginal = true;
+    } else if (own) delete s.plan;
+    if (!s.splits[s.activeSplit]) s.activeSplit = Object.keys(s.splits)[0];
+    ['muscles', 'exercises', 'routines', 'timer', 'workouts', 'omitted', 'body', 'meta'].forEach((k) => { if (!s[k]) s[k] = b[k]; });
+    if (seedOriginal) seedDefaults(s, s.splits.original.plan);
     s.body = Object.assign(b.body, s.body);
     if (!s.timer.layouts || !s.timer.layouts.default) s.timer.layouts = Object.assign(b.timer.layouts, s.timer.layouts || {});
-    DAYS.forEach((d) => { if (!s.plan[d]) s.plan[d] = { name: 'Rest Day', muscles: [], items: [] }; });
-    // Older v2 saves ticked each set; convert to the single exercise tick.
+    Object.values(s.splits).forEach((sp) => DAYS.forEach((d) => {
+      if (!sp.plan[d]) sp.plan[d] = { name: 'Rest Day', muscles: [], items: [] };
+      sp.plan[d].items.forEach((it) => delete it.drop); // old multi-part drop-set flag, no longer used
+    }));
+    Object.values(s.routines || {}).forEach((r) => r.items.forEach((it) => delete it.drop));
     const ok = (st) => Number(st.r) > 0 && st.w !== '' && Number(st.w) >= 0;
-    Object.values(s.workouts).forEach((w) => w.entries.forEach((e) => { if (e.done === undefined) e.done = e.sets.some((st) => st.done && ok(st)); }));
+    Object.values(s.workouts).forEach((w) => {
+      if (!w.source.splitId) w.source.splitId = s.activeSplit; // history before splits = the first split
+      w.planned.forEach((p) => delete p.drop);
+      w.entries.forEach((e) => {
+        delete e.drop;
+        // Warm-ups are no longer part of the app: their rows are dropped.
+        e.sets = e.sets.filter((st) => st.t !== 'w');
+        // Set types are gone. A drop set is just a label: st.d = true.
+        // (Old multi-part drop sets keep their first part; old F/D types become plain sets.)
+        e.sets.forEach((st) => {
+          if (Array.isArray(st.parts)) { if (st.parts[0]) { st.w = st.parts[0].w; st.r = st.parts[0].r; } delete st.parts; st.d = true; }
+          if (st.t === 'd') st.d = true;
+          st.t = 'n';
+        });
+        // Older v2 saves ticked each set; convert to the single exercise tick.
+        if (e.done === undefined) e.done = e.sets.some((st) => st.done && ok(st));
+      });
+    });
+    s.v = 3;
+    attachPlan(s);
     return s;
   }
 
@@ -190,7 +250,7 @@
   // Nothing from your history is dropped: workouts, swaps, omitted days,
   // measurements, goals, saved workouts, timer sessions and settings all map over.
   function importV1(v1) {
-    const s = blankState();
+    const s = blank();
     const set1 = v1.settings || {};
     Object.assign(s.settings, {
       unit: set1.weightUnit === 'lbs' ? 'lbs' : 'kg', dist: set1.distanceUnit === 'in' ? 'in' : 'cm',
@@ -270,7 +330,7 @@
   // Accepts either a v1 export or a v2 backup file and replaces current state.
   function importAny(text) {
     const data = JSON.parse(text);
-    if (data && data.v === 2 && data.exercises) state = normalize(data);
+    if (data && (data.v === 2 || data.v === 3) && data.exercises) state = normalize(data);
     else if (data && (data.logs || data.weeklyPlans)) state = importV1(data);
     else throw new Error('Not a GymTrack backup');
     freezePastDays();
@@ -283,7 +343,7 @@
   // had that day, so renaming or editing the plan later never rewrites history.
   function makeWorkoutRaw(date, planned) {
     const p = state && state.plan[weekday(date)];
-    return { date, source: { type: 'plan', label: weekday(date), name: p ? p.name : null, muscles: p ? clone(p.muscles || []) : [] }, planned, entries: [], finishedAt: null };
+    return { date, source: { type: 'plan', label: weekday(date), name: p ? p.name : null, muscles: p ? clone(p.muscles || []) : [], splitId: state ? state.activeSplit : null }, planned, entries: [], finishedAt: null };
   }
 
   // The exercises a date is *supposed* to have: the workout's own list once it
@@ -326,6 +386,7 @@
     if (added) w.entries.sort((a, b) => (a.planIdx ?? 999) - (b.planIdx ?? 999));
     return w;
   }
+  // Each set: { w, r, done, t: 'n', d } — d = true is only the "D" (drop set) label.
   function newEntry(exId, sets = 3, planIdx = null, reps = '') {
     return { uid: uid('en'), exId, swappedFrom: null, planIdx, note: '', done: false, targetReps: reps || '', sets: Array.from({ length: sets }, () => ({ w: '', r: '', done: false, t: 'n' })) };
   }
@@ -343,8 +404,9 @@
       w.planned = clone(items);
       w.entries = keep;
       // remember the name + muscles as they were at swap time
-      if (src.type === 'routine') { const r = state.routines[src.id]; w.source = { type: 'routine', label: r.name, id: src.id, name: r.name, muscles: [...new Set(r.items.map((i) => state.exercises[i.exId]?.muscle).filter(Boolean))] }; }
-      else { const p = state.plan[src.day]; w.source = src.day === weekday(date) ? { type: 'plan', label: src.day, name: p.name, muscles: clone(p.muscles || []) } : { type: 'day', label: src.day, day: src.day, name: p.name, muscles: clone(p.muscles || []) }; }
+      const splitId = state.activeSplit;
+      if (src.type === 'routine') { const r = state.routines[src.id]; w.source = { type: 'routine', label: r.name, id: src.id, name: r.name, muscles: [...new Set(r.items.map((i) => state.exercises[i.exId]?.muscle).filter(Boolean))], splitId }; }
+      else { const p = state.plan[src.day]; w.source = src.day === weekday(date) ? { type: 'plan', label: src.day, name: p.name, muscles: clone(p.muscles || []), splitId } : { type: 'day', label: src.day, day: src.day, name: p.name, muscles: clone(p.muscles || []), splitId }; }
       ensureWorkout(date);
     }
   }
@@ -366,7 +428,8 @@
       });
       w.planned = items;
       w.entries = logged;
-      const p = state.plan[weekday(w.date)]; w.source.name = p.name; w.source.muscles = clone(p.muscles || []);
+      // Untouched slots are rebuilt from the plan.
+      const p = state.plan[weekday(w.date)]; w.source.name = p.name; w.source.muscles = clone(p.muscles || []); w.source.splitId = state.activeSplit;
       ensureWorkout(w.date);
     });
   }
@@ -389,14 +452,18 @@
   // allowed for bodyweight). This fixes v1, where a blank weight read as 0.
   // An exercise counts once its single tick (e.done) is on — it turns on by
   // itself when every set row has weight + reps, or you tap it.
+  // The "D" label (st.d) never changes any number: volume, PRs, sets are the
+  // weight × reps you typed. All volume goes through setVolume / volumeOf.
   const setValid = (st) => Number(st.r) > 0 && st.w !== '' && st.w !== null && Number.isFinite(Number(st.w)) && Number(st.w) >= 0;
+  const setVolume = (st) => Number(st.w) * Number(st.r);
   const entryLogged = (e) => !!e.done && e.sets.some(setValid);
   const entryComplete = (e) => !!e.done;
   const doneSets = (e) => (e.done ? e.sets.filter(setValid) : []);
-  const volumeOf = (sets) => sets.reduce((a, st) => a + Number(st.w) * Number(st.r), 0);
+  const volumeOf = (sets) => sets.reduce((a, st) => a + setVolume(st), 0);
 
   const hasWorkout = (date) => !!state.workouts[date]?.entries.some(entryLogged);
-  const isRestDay = (date) => plannedFor(date).length === 0 || (state.plan[weekday(date)]?.muscles || []).includes('Rest');
+  // Uses the day's own saved muscles, so switching splits never re-labels old rest days.
+  const isRestDay = (date) => plannedFor(date).length === 0 || musclesFor(date).includes('Rest');
 
   // First day with a logged workout. Days before it are "before you started",
   // not missed days (memoised; recomputed when the number of workouts changes).
@@ -409,7 +476,7 @@
 
   // Completion % for a date, or null when it shouldn't count (rest, omitted, future, before you started).
   function completion(date) {
-    if (date > todayKey() || state.omitted[date] || date < firstDay()) return null;
+    if (date > todayKey() || (state.omitted[date] && !hasWorkout(date)) || date < firstDay()) return null;
     const planned = plannedFor(date);
     if (!planned.length) return null;
     const w = state.workouts[date];
@@ -424,9 +491,10 @@
   }
 
   // Day status for calendars: 'logged' | 'missed' | 'rest' | 'omitted' | 'future' | 'today'
+  // A logged workout always wins over "omitted" (logging clears the omit, see save()).
   function dayStatus(date) {
-    if (state.omitted[date]) return 'omitted';
     if (hasWorkout(date)) return 'logged';
+    if (state.omitted[date]) return 'omitted';
     if (date > todayKey()) return 'future';
     if (date < firstDay()) return 'before';
     if (isRestDay(date)) return 'rest';
@@ -440,7 +508,7 @@
     let streak = 0; let d = todayKey();
     for (let i = 0; i < 730; i++, d = addDays(d, -1)) {
       if (d < firstDay()) break;
-      if (state.omitted[d]) continue;
+      if (state.omitted[d] && !hasWorkout(d)) continue;
       if (i === 0 && !hasWorkout(d)) continue;
       if (hasWorkout(d) || isRestDay(d)) { streak++; continue; }
       break;
@@ -452,7 +520,7 @@
     if (!first) return 0;
     let best = 0; let run = 0; const end = todayKey();
     for (let d = first; d <= end; d = addDays(d, 1)) {
-      if (state.omitted[d]) continue;
+      if (state.omitted[d] && !hasWorkout(d)) continue;
       if (hasWorkout(d) || isRestDay(d)) { run++; best = Math.max(best, run); }
       else if (d !== end) run = 0;
     }
@@ -465,7 +533,8 @@
     const out = [];
     Object.keys(state.workouts).sort().reverse().forEach((date) => {
       const sets = state.workouts[date].entries.filter((e) => e.exId === exId).flatMap(doneSets);
-      if (sets.length) out.push({ date, sets: sets.map((st) => ({ w: Number(st.w), r: Number(st.r), t: st.t })) });
+      // d = the drop-set label, carried only so screens can show a "D"
+      if (sets.length) out.push({ date, sets: sets.map((st) => ({ w: Number(st.w), r: Number(st.r), d: !!st.d })) });
     });
     return out;
   }
@@ -497,7 +566,7 @@
   // suggest last weight + progression increment.
   function suggestion(exId, targetReps, beforeDate) {
     const last = history(exId).find((x) => x.date < beforeDate); if (!last) return null;
-    const work = last.sets.filter((st) => st.t !== 'w');
+    const work = last.sets;
     if (!work.length) return null;
     const topW = Math.max(...work.map((st) => st.w));
     const tr = Number(targetReps) || 0;
@@ -526,6 +595,30 @@
     return { workouts, sets, reps, volume, exercises, avgDur: durN ? dur / durN : 0, byMuscle, completion: comps.length ? comps.reduce((a, b) => a + b, 0) / comps.length : 0, plannedDays: comps.length };
   }
 
+  // ---------- splits ----------
+  // Split switching applies from today: today's and future days that follow the
+  // plan are rebuilt (logged sets kept); past days keep their frozen copies.
+  function activateSplit(id) {
+    if (!state.splits[id] || state.activeSplit === id) return;
+    freezePastDays();
+    state.activeSplit = id;
+    syncPlanToOpenWorkouts();
+    save();
+  }
+  function createSplit(name, copyFrom) {
+    const id = uid('sp');
+    const src = copyFrom && state.splits[copyFrom];
+    const plan = {};
+    DAYS.forEach((d) => { plan[d] = src ? clone(src.plan[d]) : { name: 'Rest Day', muscles: [], items: [] }; });
+    state.splits[id] = { id, name: String(name || 'New split').trim(), plan };
+    save();
+    return id;
+  }
+  function deleteSplit(id) {
+    if (id === state.activeSplit || Object.keys(state.splits).length < 2) return false;
+    delete state.splits[id]; save(); return true;
+  }
+
   // ---------- exports ----------
   GT.store = {
     DAYS, uid, clone, dateKey, parseKey, addDays, weekday, todayKey, canon, guessMuscle,
@@ -537,9 +630,12 @@
     plannedFor, dayLabel, musclesFor, ensureWorkout, newEntry, switchWorkout, syncPlanToOpenWorkouts,
     setValid, entryLogged, entryComplete, doneSets, volumeOf,
     hasWorkout, isRestDay, completion, plannedDoneCount, dayStatus,
+    setVolume,
+    activateSplit, createSplit, deleteSplit,
+    activeSplit: () => state.splits[state.activeSplit],
     currentStreak, longestStreak, history, e1rm, prFor, prsOn, suggestion, swapMemory, rangeStats,
     exportJSON: () => JSON.stringify(state, null, 1),
-    reset: () => { state = blankState(); seedDefaults(state); flushNow(); listeners.forEach((fn) => fn()); },
+    reset: () => { state = blank(); seedDefaults(state); flushNow(); listeners.forEach((fn) => fn()); },
     freezePastDays
   };
 })();
