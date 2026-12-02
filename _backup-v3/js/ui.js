@@ -111,12 +111,15 @@
   // The 10 second tones available in Custom mode.
   const HIGHLIGHTS = { champagne: '#E9D8B4', gold: '#D9B46A', 'rose gold': '#E8B4A0', peach: '#F5C2A8', coral: '#FF8A80', lavender: '#C4BCFF', lilac: '#D6B4F5', mint: '#9EF0C9', sky: '#8EC5FF', pearl: '#EDEDED' };
   // Applies a curated theme, or the custom accent + second tone.
+  // Colour of the "D" (drop set) label — kept separate from every theme colour.
+  const DROP_COLORS = { orange: '#fb923c', cyan: '#22d3ee', lime: '#a3e635', amber: '#fbbf24', red: '#f87171' };
   function applyTheme(st) {
     const t = THEMES[st.theme];
     const a = t ? t.a : ACCENTS[st.accent] || ACCENTS.pearl;
     const b = t ? t.b : HIGHLIGHTS[st.highlight] || HIGHLIGHTS.gold;
     document.documentElement.style.setProperty('--accent', a);
     document.documentElement.style.setProperty('--hl', b);
+    document.documentElement.style.setProperty('--drop', DROP_COLORS[st.dColor] || DROP_COLORS.orange);
   }
   function applyHighlight(name) {
     const c = HIGHLIGHTS[name] === undefined ? HIGHLIGHTS.champagne : HIGHLIGHTS[name];
@@ -258,6 +261,14 @@
     return (hours || hh ? hh + ':' + String(mm).padStart(2, '0') : String(mm).padStart(2, '0')) + ':' + String(ss).padStart(2, '0');
   };
   const fmtDur = (sec) => { if (!sec) return '—'; const m = Math.round(sec / 60); return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`; };
+
+  // ---------- set notation (one format everywhere: reps×weight) ----------
+  // "12×40", plus a small accent "D" when the set is labelled as a drop set.
+  // The D is only a label — it never changes any number.
+  const fmtSet = (st) => `${st.r}×${fmtW(st.w)}${st.d ? ' D' : ''}`;
+  const setChip = (st) => h('span.setv', [`${st.r}×${fmtW(st.w)}`, st.d ? h('b.dmark', 'D') : null]);
+  // A whole session's sets, e.g. 12×40  12×45  12×45 D
+  const setsLine = (sets) => h('span.setsline', sets.map((st) => setChip(st)));
 
   // Animated count-up for big numbers.
   function countUp(el, to, suffix = '', ms = 700) {
@@ -511,5 +522,5 @@
   })();
   GT.fx = fx;
 
-  GT.ui = { h, append, num, dragSort, multiLine, icon, ACCENTS, HIGHLIGHTS, THEMES, applyTheme, applyHighlight, MUSCLE_COLORS, muscleColor, applyAccent, haptic, beep, toast, sheet, closeTopSheet, confirm, prompt, fmtNum, fmtW, fmtDate, fmtClock, fmtDur, countUp, ring, lineChart, barList, sparkline };
+  GT.ui = { h, append, num, dragSort, multiLine, icon, ACCENTS, HIGHLIGHTS, THEMES, DROP_COLORS, applyTheme, applyHighlight, MUSCLE_COLORS, muscleColor, applyAccent, haptic, beep, toast, sheet, closeTopSheet, confirm, prompt, fmtNum, fmtW, fmtDate, fmtClock, fmtDur, fmtSet, setChip, setsLine, countUp, ring, lineChart, barList, sparkline };
 })();

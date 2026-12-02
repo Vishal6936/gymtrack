@@ -53,7 +53,7 @@
     for (let d = from; d <= t; d = S.addDays(d, 1)) {
       const wk = weekOf(d); weekVol[wk] = weekVol[wk] || 0; weekMuscle[wk] = weekMuscle[wk] || {}; weekMuscleVol[wk] = weekMuscleVol[wk] || {};
       const w = S.s.workouts[d]; if (!w) continue;
-      w.entries.filter(S.entryLogged).forEach((e) => { const ds = S.doneSets(e); const v = S.volumeOf(ds); weekVol[wk] += v; const m = S.ex(e.exId).muscle; weekMuscle[wk][m] = (weekMuscle[wk][m] || 0) + ds.length; weekMuscleVol[wk][m] = (weekMuscleVol[wk][m] || 0) + v; });
+      w.entries.filter(S.entryLogged).forEach((e) => { const ds = S.doneSets(e); const v = S.volumeOf(ds); weekVol[wk] += v; const m = S.ex(e.exId).muscle; weekMuscle[wk][m] = (weekMuscle[wk][m] || 0) + S.setCount(e); /* ticked sets count as sets */ weekMuscleVol[wk][m] = (weekMuscleVol[wk][m] || 0) + v; });
     }
     const volPts = Object.entries(weekVol).map(([k, v]) => ({ x: fmtDate(k), y: v, tip: `Week of ${fmtDate(k)} · ${fmtNum(v)} ${S.s.settings.unit}` }));
 
@@ -85,7 +85,7 @@
     const inRange = Object.values(S.s.workouts).filter((w) => w.date >= from && w.date <= t);
     // days each muscle was trained (at least one done set that day)
     const daysHit = {};
-    inRange.forEach((w) => { const seen = new Set(); w.entries.filter(S.entryLogged).forEach((e) => { if (S.doneSets(e).length) seen.add(S.ex(e.exId).muscle); }); seen.forEach((m) => { daysHit[m] = (daysHit[m] || 0) + 1; }); });
+    inRange.forEach((w) => { const seen = new Set(); w.entries.filter(S.entryLogged).forEach((e) => { if (S.setCount(e)) seen.add(S.ex(e.exId).muscle); }); seen.forEach((m) => { daysHit[m] = (daysHit[m] || 0) + 1; }); });
 
     // 1. weekly sets per muscle vs the target band (default 10–20, editable)
     const band = S.s.settings.setTarget || { lo: 10, hi: 20 };
@@ -117,7 +117,7 @@
       if (S.completion(w.date) === null) return;
       w.planned.forEach((p, i) => {
         const goal = Number(p.sets) || 0; plannedSets += goal;
-        const got = w.entries.filter((e) => e.planIdx === i).reduce((a, e) => a + S.doneSets(e).length, 0);
+        const got = w.entries.filter((e) => e.planIdx === i).reduce((a, e) => a + S.setCount(e), 0); // numerical + ticked
         doneSets += Math.min(goal, got);
         if (got > 0 && got < goal) cutShort++;
       });
@@ -275,7 +275,7 @@
 
     // neglected muscles: trained before, but not in the last 10+ days
     const lastHit = {};
-    Object.values(S.s.workouts).forEach((w) => w.entries.filter(S.entryLogged).forEach((e) => { if (!S.doneSets(e).length) return; const m = S.ex(e.exId).muscle; if (!lastHit[m] || w.date > lastHit[m]) lastHit[m] = w.date; }));
+    Object.values(S.s.workouts).forEach((w) => w.entries.filter(S.entryLogged).forEach((e) => { if (!S.setCount(e)) return; const m = S.ex(e.exId).muscle; if (!lastHit[m] || w.date > lastHit[m]) lastHit[m] = w.date; }));
     const daysSince = (d) => Math.round((S.parseKey(t) - S.parseKey(d)) / 864e5);
     const neglected = Object.entries(lastHit).filter(([m]) => m !== 'Cardio' && m !== 'Other').map(([m, d]) => ({ m, n: daysSince(d) })).filter((x) => x.n >= 10).sort((a, b) => b.n - a.n);
 
@@ -360,7 +360,7 @@
     const bySplit = {};
     Object.values(S.s.workouts).filter((w) => S.hasWorkout(w.date)).forEach((w) => {
       const id = w.source.splitId || S.s.activeSplit; const g = (bySplit[id] = bySplit[id] || { n: 0, sets: 0, vol: 0, prs: 0, first: w.date, last: w.date });
-      const lg = w.entries.filter(S.entryLogged); g.n++; g.sets += lg.reduce((a, e) => a + S.doneSets(e).length, 0); g.vol += lg.reduce((a, e) => a + S.volumeOf(S.doneSets(e)), 0);
+      const lg = w.entries.filter(S.entryLogged); g.n++; g.sets += lg.reduce((a, e) => a + S.setCount(e), 0); g.vol += lg.reduce((a, e) => a + S.volumeOf(S.doneSets(e)), 0);
       g.first = w.date < g.first ? w.date : g.first; g.last = w.date > g.last ? w.date : g.last;
     });
     prsAll.forEach((p) => { const w = S.s.workouts[p.date]; const id = (w && w.source.splitId) || S.s.activeSplit; if (bySplit[id]) bySplit[id].prs++; });
@@ -467,18 +467,29 @@
       return { ex, hist, pr: S.prFor(ex.id), series, plateau };
     }).filter(Boolean).sort((a, b) => b.hist[0].date.localeCompare(a.hist[0].date));
   }
+  // Tick-based exercises have no weights, so they get a simple row:
+  // sessions and sets ticked (no chart, PR or plateau).
+  function tickRows() {
+    return Object.values(S.s.exercises).map((ex) => {
+      const th = S.tickHistory(ex.id); if (!th.length) return null;
+      return { ex, tick: true, th, sets: th.reduce((a, x) => a + x.done, 0) };
+    }).filter(Boolean).sort((a, b) => b.th[0].date.localeCompare(a.th[0].date));
+  }
+  const tickRow = (x) => h('div.exrow', [
+    h('div.grow', [h('strong', [x.ex.name, h('span.modebadge', [icon('check', 11), 'Tick'])]), h('small.muted.block', `${x.th.length} sessions · ${x.sets} sets ticked · last ${fmtDate(x.th[0].date)}`)])
+  ]);
   const groupOf = (ex) => (S.s.muscles.includes(ex.muscle) && ex.muscle !== 'Other' ? ex.muscle : 'Uncategorised');
 
   function exercises(root) {
-    const rows = exerciseRows();
+    const rows = exerciseRows(); const trows = tickRows();
     const listWrap = h('div');
     const search = h('input.field.search', { type: 'search', placeholder: 'Search exercises', value: exQuery });
     const draw = () => {
       listWrap.innerHTML = '';
       const q = S.canon(exQuery);
-      if (q) { GT.ui.append(listWrap, h('section.card.glass', rows.filter((x) => S.canon(x.ex.name).includes(q)).map(exRow))); return; }
+      if (q) { GT.ui.append(listWrap, h('section.card.glass', [...rows.filter((x) => S.canon(x.ex.name).includes(q)).map(exRow), ...trows.filter((x) => S.canon(x.ex.name).includes(q)).map(tickRow)])); return; }
       if (!exGroup) {
-        const groups = {}; rows.forEach((x) => { const g = groupOf(x.ex); groups[g] = (groups[g] || 0) + 1; });
+        const groups = {}; [...rows, ...trows].forEach((x) => { const g = groupOf(x.ex); groups[g] = (groups[g] || 0) + 1; });
         const order = [...S.s.muscles.filter((m) => groups[m] && m !== 'Other'), ...(groups.Uncategorised ? ['Uncategorised'] : [])];
         GT.ui.append(listWrap, h('section.card.glass.list', order.length ? order.map((g) => h('button.set-row', { onclick: () => { exGroup = g; draw(); } }, [h('div.grow', [h('strong', g), h('small.muted.block', `${groups[g]} exercise${groups[g] > 1 ? 's' : ''}`)]), icon('right', 18)])) : h('p.muted', 'Log some workouts and your exercises will appear here.')));
         return;
@@ -488,7 +499,7 @@
       GT.ui.append(listWrap, [
         h('button.back-row', { onclick: () => { exGroup = null; draw(); } }, [icon('left', 18), h('span', 'All muscle groups'), h('strong', exGroup)]),
         prs.length ? h('div.pr-grid', prs.map((x) => h('button.card.glass.pr', { onclick: () => detail(x.ex.id) }, [h('small.eyebrow', 'Best'), h('strong', x.ex.name), h('span.mono', `${x.pr.maxW.r} × ${fmtW(x.pr.maxW.v)} ${S.s.settings.unit}`), h('small', `e1RM ${fmtW(x.pr.best1rm.v)}`)]))) : null,
-        h('section.card.glass', inGroup.map(exRow))
+        h('section.card.glass', [...inGroup.map(exRow), ...trows.filter((x) => groupOf(x.ex) === exGroup).map(tickRow)])
       ]);
     };
     search.addEventListener('input', () => { exQuery = search.value; draw(); });

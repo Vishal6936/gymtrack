@@ -8,14 +8,14 @@
 (function () {
   'use strict';
   const GT = (window.GT = window.GT || {});
-  const { h, icon, muscleColor, fmtW, fmtDate, fmtNum, haptic, toast, sheet, confirm } = GT.ui;
+  const { h, icon, muscleColor, fmtW, fmtDate, fmtNum, setsLine, haptic, toast, sheet, confirm } = GT.ui;
   const S = GT.store;
 
   let openUid = null;        // which overview card is expanded
   let mode = 'overview';     // 'overview' | 'focus'
   let focusIdx = 0;
   let root = null;
-  let reorder = false;      // long-press a card to drag exercises into a new order
+  let reorder = false;      // long-press a card → reorder mode with ▲ ▼ buttons
 
   const unit = () => S.s.settings.unit;
 
@@ -57,7 +57,7 @@
         h('div.progress', h('div', { style: { width: (allSets ? (doneSets / allSets) * 100 : 0) + '%' } }))
       ]),
       w.entries.length === 0 ? h('div.empty.card.glass', [icon('cal', 32), h('p', 'Rest day — nothing planned.'), h('p.muted.small', 'Load a workout or add an exercise to train anyway.')]) : null,
-      reorder ? h('div.row.between', [h('p.reorder-hint', 'Drag ⋮⋮ to reorder'), h('button.chip.on', { onclick: () => { reorder = false; GT.app.rerender(); } }, 'Done')]) : null,
+      reorder ? h('div.row.between', [h('p.reorder-hint', 'Use ▲ ▼ to reorder'), h('button.chip.on', { onclick: () => { reorder = false; GT.app.rerender(); } }, 'Done')]) : null,
       mode === 'focus' && w.entries.length && !reorder ? focusView(w) : cardList(w),
       actions(w, date)
     );
@@ -73,17 +73,27 @@
   }
 
   function cardList(w) {
-    const list = h('div.cards', w.entries.map((e) => card(e)));
-    if (reorder) GT.ui.dragSort(list, (from, to) => { const [x] = w.entries.splice(from, 1); w.entries.splice(to, 0, x); save(); });
-    return list;
+    return h('div.cards', w.entries.map((e, i) => (reorder ? orderRow(w, e, i) : card(e))));
+  }
+  // Reorder mode: position · name · ▲ ▼ (no dragging — taps are reliable on a phone).
+  function orderRow(w, e, i) {
+    const ex = S.ex(e.exId); const n = w.entries.length;
+    const move = (to) => {
+      const [x] = w.entries.splice(i, 1); w.entries.splice(to, 0, x); save(); haptic(6);
+      GT.app.rerender();
+      // keep the moved row in view and briefly highlight it
+      requestAnimationFrame(() => { const el = root && root.querySelector(`.order-row[data-uid="${e.uid}"]`); if (el) { el.classList.add('moved'); el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); setTimeout(() => el.classList.remove('moved'), 700); } });
+    };
+    return h('div.order-row.glass' + (e.done ? '.done' : ''), { 'data-uid': e.uid, style: { '--m': muscleColor(ex.muscle) } }, [
+      h('span.order-pos.mono', String(i + 1)),
+      h('div.grow', [h('strong', ex.name), h('small.muted.block', ex.muscle)]),
+      h('button.icon-btn.order-btn', { onclick: () => move(i - 1), disabled: i === 0, 'aria-label': `Move ${ex.name} up` }, icon('up', 18)),
+      h('button.icon-btn.order-btn', { onclick: () => move(i + 1), disabled: i === n - 1, 'aria-label': `Move ${ex.name} down` }, icon('down', 18))
+    ]);
   }
 
   // ---------- overview card ----------
   function card(e) {
-    if (reorder) {
-      const ex = S.ex(e.exId);
-      return h('article.excard.glass' + (e.done ? '.done' : ''), { 'data-uid': e.uid }, h('div.excard-head', [h('span.drag-handle', icon('drag', 18)), h('div.excard-title', [h('strong', ex.name), h('small.muted', ex.muscle)])]));
-    }
     const ex = S.ex(e.exId); const complete = S.entryComplete(e); const open = e.uid === openUid;
     const nd = e.sets.filter(S.setValid).length; // rows with weight + reps filled
     const el = h('article.excard.glass' + (complete ? '.done' : '') + (open ? '.open' : ''), { 'data-uid': e.uid, style: { '--m': muscleColor(ex.muscle) } }, [
@@ -147,16 +157,17 @@
     const parts = [];
     if (last) {
       parts.push(h('div.lastline', [
-        h('div.lastline-txt', [h('span.lastdate', fmtDate(last.date)), h('span.mono', last.sets.map((st) => `${st.r}×${fmtW(st.w)}`).join('  '))]),
+        h('div.lastline-txt', [h('span.lastdate', fmtDate(last.date)), h('span.mono', setsLine(last.sets))]),
         h('button.chip', { onclick: () => copyLast(e, last) }, [icon('copy', 14), 'Copy'])
       ]));
     } else parts.push(h('p.muted.small', 'First time logging this exercise.'));
 
     parts.push(h('div.sets' + (big ? '.big' : ''), [
-      h('div.sets-head', [h('span', 'Set'), h('span', 'Reps'), h('span', unit()), h('span')]),
+      h('div.sets-head', [h('span', 'Set'), h('span', 'Reps'), h('span', unit()), h('span.dhead', 'D'), h('span')]),
       ...e.sets.map((st, i) => setRow(e, st, i, last, big))
     ]));
     parts.push(h('div.excard-tools', [
+      // a new set copies the previous weight/reps, never the D label
       h('button.chip', { onclick: () => { const prev = e.sets[e.sets.length - 1]; e.sets.push({ w: prev ? prev.w : '', r: prev ? prev.r : '', t: 'n' }); save(); rerenderEntry(e); haptic(8); } }, [icon('plus', 14), 'Set']),
       e.swappedFrom ? h('button.chip', { onclick: () => undoSwap(e) }, [icon('undo', 14), 'Undo swap']) : h('button.chip', { onclick: () => swapSheet(e) }, [icon('swap', 14), 'Swap']),
       e.planIdx === null ? h('button.chip.danger', { onclick: () => removeEntry(e) }, [icon('trash', 14), 'Remove']) : null
@@ -165,8 +176,8 @@
   }
   const plannedReps = (e) => (e.planIdx !== null ? W().planned[e.planIdx]?.reps : '') || '';
 
-  // Set types cycle when you tap the set number: normal → warm-up → drop → failure.
-  const TYPES = { n: '', w: 'W', d: 'D', f: 'F' }; const NEXT = { n: 'w', w: 'd', d: 'f', f: 'n' };
+  // The small "D" button at the end of each set row marks it as a drop set.
+  // It is only a label: tap again to remove it. Numbers are never affected.
   function setRow(e, st, i, last, big) {
     const ghost = last && last.sets[i] ? last.sets[i] : null;
     const tr = plannedReps(e);
@@ -191,10 +202,15 @@
     rIn.addEventListener('change', () => { read(); autoComplete(e); });
     const step = (input, delta) => { const base = input.value === '' ? Number(input.placeholder) || 0 : Number(input.value); input.value = Math.max(0, +(base + delta).toFixed(2)); read(); save(); haptic(5); };
     const inc = Number(S.s.settings.progression) || 2.5;
-    return h('div.setrow' + (S.setValid(st) ? '.filled' : '') + (st.t && st.t !== 'n' ? '.t-' + st.t : ''), [
-      h('button.setno.mono', { onclick: () => { st.t = NEXT[st.t || 'n']; save(); rerenderEntry(e); }, title: 'Tap to change set type' }, TYPES[st.t || 'n'] || String(i + 1)),
+    const dBtn = h('button.dtog' + (st.d ? '.on' : ''), { 'aria-pressed': String(!!st.d), 'aria-label': `Set ${i + 1}: drop set label`, title: 'Drop set (label only)', onclick: () => {
+      st.d = !st.d; save(); haptic(6);
+      dBtn.classList.toggle('on', st.d); dBtn.setAttribute('aria-pressed', String(st.d)); // update in place, keeps the keyboard where it is
+    } }, 'D');
+    return h('div.setrow' + (S.setValid(st) ? '.filled' : ''), [
+      h('span.setno.mono', String(i + 1)),
       h('div.stepper', [big ? h('button.step', { onclick: () => step(rIn, -1), 'aria-label': 'Fewer reps' }, icon('minus', 16)) : null, rIn, big ? h('button.step', { onclick: () => step(rIn, 1), 'aria-label': 'More reps' }, icon('plus', 16)) : null]),
       h('div.stepper', [big ? h('button.step', { onclick: () => step(wIn, -inc), 'aria-label': 'Less weight' }, icon('minus', 16)) : null, wIn, big ? h('button.step', { onclick: () => step(wIn, inc), 'aria-label': 'More weight' }, icon('plus', 16)) : null]),
+      dBtn,
       e.sets.length > 1 ? h('button.setdel', { onclick: () => {
         const [removed] = e.sets.splice(i, 1); save(); autoComplete(e, true);
         toast(`Set ${i + 1} removed`, 'ok', { label: 'Undo', fn: () => { e.sets.splice(i, 0, removed); save(); rerenderEntry(e); } });
@@ -222,11 +238,12 @@
   // Marks the exercise done and turns the tick green. It deliberately stays on
   // the same exercise (no jumping to the next one) so you can still edit it.
   function complete(e) {
-    e.done = true; save();
     const date = GT.app.logDate;
+    const wasOmitted = !!S.s.omitted[date];
+    e.done = true; save(); // save() also clears an omit on this day (logging wins → counts for the streak)
     const isPR = S.prsOn(date).includes(e.exId); // beat your best estimated 1-rep max
     haptic(isPR ? [12, 40, 12, 40, 30] : [10, 30, 10]);
-    toast(isPR ? `New PR · ${S.ex(e.exId).name}` : `${S.ex(e.exId).name} done`);
+    toast((isPR ? `New PR · ${S.ex(e.exId).name}` : `${S.ex(e.exId).name} done`) + (wasOmitted && !S.s.omitted[date] ? ' · day counts again' : ''));
     rerenderEntry(e);
     // one soft light sweep across the row as it turns green
     const el = mode === 'focus' ? root.querySelector('.focus') : root.querySelector(`.excard[data-uid="${e.uid}"]`);
@@ -253,8 +270,9 @@
     complete(e);
   }
 
+  // Copies weight × reps only — the D label is a choice for the day, so it isn't copied.
   function copyLast(e, last) {
-    last.sets.forEach((ls, i) => { if (!e.sets[i]) e.sets.push({ w: '', r: '', t: 'n' }); e.sets[i].w = ls.w; e.sets[i].r = ls.r; e.sets[i].t = ls.t || 'n'; });
+    last.sets.forEach((ls, i) => { if (!e.sets[i]) e.sets.push({ w: '', r: '', t: 'n' }); e.sets[i].w = ls.w; e.sets[i].r = ls.r; e.sets[i].t = 'n'; delete e.sets[i].d; });
     save(); haptic(10); toast('Copied last session'); autoComplete(e, true);
   }
 
@@ -274,7 +292,7 @@
       h('div.row.focus-tickrow', [
         h('button.tick' + (e.done ? '.on' : ''), { onclick: () => toggleAll(e), 'aria-label': e.done ? 'Mark incomplete' : 'Mark exercise done' }, icon('check', 20))]),
       h('div.focus-body', body(e, true)),
-      hist.length ? h('div.focus-hist', [h('small.eyebrow', 'Recent sessions'), ...hist.map((x) => h('div.row.between', [h('span.muted', fmtDate(x.date)), h('span.mono.small', x.sets.map((st) => `${st.r}×${fmtW(st.w)}`).join(' '))]))]) : null
+      hist.length ? h('div.focus-hist', [h('small.eyebrow', 'Recent sessions'), ...hist.map((x) => h('div.row.between', [h('span.muted', fmtDate(x.date)), h('span.mono.small', setsLine(x.sets))]))]) : null
     ]);
     // horizontal swipe between exercises
     let x0 = null, y0 = null;
@@ -312,7 +330,7 @@
     };
     const days = S.DAYS.map((d) => { const p = S.s.plan[d]; return h('button.option', { onclick: () => pick({ type: 'day', day: d }) }, [h('div', [h('strong', d + (d === S.weekday(date) ? ' (planned)' : '')), h('small', `${p.name} · ${p.items.length} exercises`)]), h('div.chips.tight', (p.muscles || []).slice(0, 3).map((m) => h('i.dot', { style: { background: muscleColor(m) } })))]); });
     const routines = Object.values(S.s.routines).map((r) => h('button.option', { onclick: () => pick({ type: 'routine', id: r.id }) }, [h('div', [h('strong', r.name), h('small', `${r.items.length} exercises`)]), icon('right')]));
-    const sh = sheet('Load workout', [h('p.section-label', 'Saved workouts'), routines.length ? routines : h('p.muted.small', 'No saved workouts yet — create one in Plan.'), h('p.section-label', 'Weekly plan days'), days], { full: true });
+    const sh = sheet('Load workout', [h('p.section-label', 'Saved workouts'), routines.length ? routines : h('p.muted.small', 'No saved workouts yet — create one in Plan.'), h('p.section-label', `${S.activeSplit().name} · days`), days], { full: true });
   }
 
   // Exercise picker shared by Add, Swap, Plan and Routines. onPick(exId).

@@ -58,3 +58,13 @@ npx cap open android      # Android Studio → Build → Build APK(s)
 The APK will be in `android/app/build/outputs/apk/debug/`. Send it to your phone and install it; you'll need to allow "install unknown apps" for that one time.
 
 Note: a PWA and an APK have **separate storage**. Export a backup from one and import it into the other.
+
+## v3 changes (1 Dec 2026)
+- **D label (drop set)**: every set row in Log has a small **D** button at the end. Tap to label that set as a drop set, tap again to remove it. It is only a label: volume, PRs, charts and set counts use the weight × reps you typed. Snapshot, Activity and history show it as a small D (e.g. `12×40 D`). Copy does not copy the D.
+- **Set types removed**: no warm-up (W) or failure (F) labels any more; old warm-up rows are dropped on load.
+- **Splits** (Plan → Weekly split): *Original split* is the built-in default week (what a reset gives you). Importing a v2 backup turns its plan into *Updated split 1* (active). **New split** suggests the next "Updated split N" and lets you start from a blank week or copy any split. **Update split** makes a split active from today; Log and Load workout follow it until you change it. Exercises and history are shared across splits.
+- **Reordering** uses ▲ ▼ buttons (Plan editor, and Log reorder mode — long-press a card).
+- **Omitted days**: logging a workout clears the omit, and the day counts for your streak.
+- **Snapshot table**: smaller numbers, half the side padding, D sets shown as a normal cell with a tiny orange corner D, 5+ sets switch to a denser size, and the date column stays fixed if the table scrolls. The D colour can be changed in Settings → Appearance.
+- **Progress additions**: weight at your usual rep count (exercise detail, default chart), progressive overload this week, stalled exercises, drop-set usage, bodyweight vs strength, split comparison (Insights), and volume per muscle per week (Training).
+- Backups are now v3; v1 and v2 backups still import. The previous code is in `_backup-v2/`.

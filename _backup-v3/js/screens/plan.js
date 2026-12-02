@@ -1,6 +1,9 @@
-/* Plan — weekly split (7 days), saved workouts (routines like Arms
- * Annihilation) and timer session layouts. One editor handles plan days and
- * routines; edits to the weekly plan flow straight into today's Log. */
+/* Plan — weekly splits (each a 7-day plan), saved workouts (routines like
+ * Arms) and timer session layouts. Splits live only here: pick one, edit it,
+ * and "Update split" makes it the active split from today (Log follows it).
+ * "Original split" is the built-in default week. One editor handles plan days
+ * and routines; edits to the ACTIVE split flow straight into today's Log.
+ * Exercises are ordered with ▲ ▼ buttons (no dragging). */
 (function () {
   'use strict';
   const GT = (window.GT = window.GT || {});
@@ -8,6 +11,7 @@
   const S = GT.store;
 
   let section = 'week'; // week | routines | timers
+  let viewSplit = null;  // split shown in the Weekly split tab (defaults to the active one)
 
   function render(root, params) {
     if (params && params.section) section = params.section;
@@ -17,10 +21,12 @@
       h('div.seg', [['week', 'Weekly split'], ['routines', 'Saved workouts'], ['timers', 'Timer sessions']].map(([k, l]) => h('button' + (section === k ? '.on' : ''), { onclick: () => { section = k; GT.app.rerender(); } }, l)))
     );
     if (section === 'week') {
-      root.append(h('div.cards', S.DAYS.map((d) => {
-        const p = S.s.plan[d];
-        return h('article.card.glass.plan-day' + (d === today ? '.is-today' : ''), { onclick: () => editItems({ kind: 'day', day: d }) }, [
-          h('div.row.between', [h('div', [h('small.eyebrow', d + (d === today ? ' · today' : '')), h('strong', p.items.length ? p.name : 'Rest Day')]), h('span.mono.muted', `${p.items.length} ex · ${p.items.reduce((a, i) => a + i.sets, 0)} sets`)]),
+      if (!viewSplit || !S.s.splits[viewSplit]) viewSplit = S.s.activeSplit;
+      const sp = S.s.splits[viewSplit]; const isActive = viewSplit === S.s.activeSplit;
+      root.append(splitBar(sp, isActive), h('div.cards', S.DAYS.map((d) => {
+        const p = sp.plan[d]; const now = d === today && isActive;
+        return h('article.card.glass.plan-day' + (now ? '.is-today' : ''), { onclick: () => editItems({ kind: 'day', day: d, splitId: sp.id }) }, [
+          h('div.row.between', [h('div', [h('small.eyebrow', d + (now ? ' · today' : '')), h('strong', p.items.length ? p.name : 'Rest Day')]), h('span.mono.muted', `${p.items.length} ex · ${p.items.reduce((a, i) => a + i.sets, 0)} sets`)]),
           h('div.chips.tight', (p.muscles || []).map((m) => h('span.mchip', { style: { '--m': muscleColor(m) } }, m))),
           p.items.length ? h('ol.plan-list', p.items.map((it) => h('li', [h('span', S.ex(it.exId).name), h('span.mono.muted', `${it.sets}×${it.reps}`)]))) : null
         ]);
@@ -47,9 +53,51 @@
     }
   }
 
+  // ---------- splits ----------
+  // Chips to pick which split you're looking at, plus its actions. Only
+  // "Update split" changes what Log uses — browsing/editing another split doesn't.
+  function splitBar(sp, isActive) {
+    const all = Object.values(S.s.splits);
+    return h('section.card.glass.split-bar', [
+      h('div.row.between', [h('small.eyebrow', 'Splits'), h('small.muted', isActive ? 'Log is using this split' : 'Not active — Log uses ' + S.activeSplit().name)]),
+      h('div.chips.split-chips', all.map((x) => h('button.chip' + (x.id === sp.id ? '.on' : ''), { onclick: () => { viewSplit = x.id; GT.app.rerender(); } },
+        [x.name, x.id === S.s.activeSplit ? h('span.split-live', ' · active') : null]))),
+      !isActive ? h('button.btn.primary.wide', { onclick: () => updateSplit(sp) }, [icon('check', 18), `Update split — use “${sp.name}” from today`]) : null,
+      h('div.row.gap.split-acts', [
+        h('button.chip', { onclick: () => newSplit() }, [icon('plus', 14), 'New split']),
+        h('button.chip', { onclick: async () => { const n = await prompt('Rename split', sp.name); if (!n) return; sp.name = n.trim(); S.save(); GT.app.rerender(); } }, [icon('edit', 14), 'Rename']),
+        !isActive && all.length > 1 ? h('button.chip.danger', { onclick: async () => {
+          if (!(await confirm(`Delete “${sp.name}”? Past workouts keep their exercises and history.`, 'Delete', true))) return;
+          S.deleteSplit(sp.id); viewSplit = S.s.activeSplit; GT.app.rerender(); toast('Split deleted');
+        } }, [icon('trash', 14), 'Delete']) : null
+      ])
+    ]);
+  }
+  async function updateSplit(sp) {
+    if (!(await confirm(`Use “${sp.name}” from today? Today and upcoming days in Log follow it. Past days and all exercise history stay as they are.`, 'Update split'))) return;
+    S.activateSplit(sp.id); viewSplit = sp.id; GT.app.rerender(); toast(`${sp.name} is now your split`);
+  }
+  // Name it (suggested: the next "Updated split N"), then start from a blank week
+  // or a copy of ANY existing split. Exercises are shared, so history carries over.
+  async function newSplit() {
+    const used = Object.values(S.s.splits).map((x) => (x.name.match(/^Updated split (\d+)$/) || [])[1]).filter(Boolean).map(Number);
+    const suggested = `Updated split ${used.length ? Math.max(...used) + 1 : 1}`;
+    const name = await prompt('Name the new split', suggested, 'e.g. Push Pull Legs'); if (!name) return;
+    const make = (from) => { sh.close(); viewSplit = S.createSplit(name, from); GT.app.rerender(); toast(from ? 'Split created — edit any day' : 'Split created — tap a day to add exercises'); };
+    const sh = sheet('Start from…', [
+      h('button.option', { onclick: () => make(null) }, [h('div', [h('strong', 'Blank week'), h('small', 'Seven rest days — add exercises from your library')])]),
+      h('p.section-label', 'Or copy a split'),
+      ...Object.values(S.s.splits).map((x) => h('button.option', { onclick: () => make(x.id) }, [h('div', [
+        h('strong', `Copy “${x.name}”` + (x.id === S.s.activeSplit ? ' · active' : '')),
+        h('small', S.DAYS.map((d) => (x.plan[d].items.length ? d.slice(0, 3) : null)).filter(Boolean).join(' · ') || 'All rest days')
+      ]), icon('copy', 16)]))
+    ], { full: true });
+  }
+
   // ---------- day / routine editor ----------
   function editItems(target) {
-    const src = target.kind === 'day' ? S.s.plan[target.day] : S.s.routines[target.id];
+    const plan = target.kind === 'day' ? S.s.splits[target.splitId].plan : null;
+    const src = target.kind === 'day' ? plan[target.day] : S.s.routines[target.id];
     const draft = S.clone(src); // edit a copy; Save commits
     const nameIn = h('input.field', { value: draft.name, placeholder: 'e.g. Back, Biceps, Rear Delts' });
     const list = h('div.edit-list');
@@ -63,28 +111,37 @@
     const draw = () => {
       list.innerHTML = '';
       if (!draft.items.length) list.append(h('p.muted.small', 'No exercises — this is a rest day.'));
+      const n = draft.items.length;
       draft.items.forEach((it, i) => {
         const ex = S.ex(it.exId);
+        // move an item and keep focus on the same arrow so repeated taps keep moving it
+        const move = (to, dir) => { const [x] = draft.items.splice(i, 1); draft.items.splice(to, 0, x); draw(); GT.ui.haptic(5);
+          const row = list.children[to]; if (row) { row.classList.add('moved'); setTimeout(() => row.classList.remove('moved'), 600); row.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); const b = row.querySelector(dir < 0 ? '.mv-up' : '.mv-down'); if (b && !b.disabled) b.focus(); } };
         list.append(h('div.edit-row', { style: { '--m': muscleColor(ex.muscle) } }, [
-          h('span.drag-handle', { 'aria-label': 'Drag to reorder' }, icon('drag', 18)),
+          h('span.order-pos.mono', String(i + 1)),
           h('div.grow', [h('strong', ex.name), h('div.row.gap.small', [counter('sets', it, 'sets', 1, 10, draw), counter('reps', it, 'reps', 1, 50, draw)])]),
+          h('div.order-btns', [
+            h('button.icon-btn.sm.mv-up', { onclick: () => move(i - 1, -1), disabled: i === 0, 'aria-label': `Move ${ex.name} up` }, icon('up', 16)),
+            h('button.icon-btn.sm.mv-down', { onclick: () => move(i + 1, 1), disabled: i === n - 1, 'aria-label': `Move ${ex.name} down` }, icon('down', 16))
+          ]),
           h('button.icon-btn.sm', { onclick: () => renameSheet(it, draw), 'aria-label': 'Rename' }, icon('edit', 16)),
           h('button.icon-btn.sm.danger', { onclick: () => { draft.items.splice(i, 1); draw(); }, 'aria-label': 'Remove' }, icon('trash', 16))
         ]));
       });
     };
-    // hold the ⋮⋮ handle and drag to reorder
-    GT.ui.dragSort(list, (from, to) => { const [it] = draft.items.splice(from, 1); draft.items.splice(to, 0, it); draw(); });
     const body = [h('label.field-label', 'Name'), nameIn];
     if (target.kind === 'day') body.push(h('label.field-label', 'Muscle groups'), muscleWrap);
     body.push(h('label.field-label', 'Exercises'), list, h('button.btn.ghost.wide', { onclick: () => GT.log.pickExercise('Add to ' + (draft.name || 'plan'), (id) => { draft.items.push({ exId: id, sets: 3, reps: 12 }); draw(); }) }, [icon('plus', 18), 'Add exercise']));
     if (target.kind === 'routine') body.push(h('button.btn.ghost.wide.danger', { onclick: async () => { if (!(await confirm(`Delete “${src.name}”?`, 'Delete', true))) return; delete S.s.routines[target.id]; S.save(); sh.close(); GT.app.rerender(); } }, [icon('trash', 16), 'Delete saved workout']));
-    else body.push(h('button.btn.ghost.wide', { onclick: () => { copyDaySheet(target.day, draft, draw, nameIn, drawMuscles); } }, [icon('copy', 16), 'Copy from another day']));
+    else body.push(h('button.btn.ghost.wide', { onclick: () => { copyDaySheet(plan, target.day, draft, draw, nameIn, drawMuscles); } }, [icon('copy', 16), 'Copy from another day']));
 
-    const sh = sheet(target.kind === 'day' ? `Edit ${target.day}` : 'Edit saved workout', body, { full: true, footer: [h('button.btn.primary.wide', { onclick: () => {
+    const splitName = target.kind === 'day' ? S.s.splits[target.splitId].name : '';
+    const sh = sheet(target.kind === 'day' ? `Edit ${target.day} · ${splitName}` : 'Edit saved workout', body, { full: true, footer: [h('button.btn.primary.wide', { onclick: () => {
       draft.name = nameIn.value.trim() || (draft.items.length ? draft.name : 'Rest Day');
-      if (target.kind === 'day') { S.s.plan[target.day] = draft; S.syncPlanToOpenWorkouts(); } else S.s.routines[target.id] = draft;
-      S.save(); sh.close(); GT.app.rerender(); toast('Saved — Log is updated');
+      // only the active split feeds Log; editing another split doesn't touch today
+      const live = target.kind === 'day' && target.splitId === S.s.activeSplit;
+      if (target.kind === 'day') { plan[target.day] = draft; if (live) S.syncPlanToOpenWorkouts(); } else S.s.routines[target.id] = draft;
+      S.save(); sh.close(); GT.app.rerender(); toast(target.kind === 'routine' || live ? 'Saved — Log is updated' : `Saved to ${splitName}`);
     } }, 'Save')] });
     drawMuscles(); draw();
   }
@@ -107,8 +164,8 @@
     ]);
   }
 
-  function copyDaySheet(day, draft, draw, nameIn, drawMuscles) {
-    const sh = sheet('Copy from…', S.DAYS.filter((d) => d !== day).map((d) => h('button.option', { onclick: () => { const p = S.s.plan[d]; draft.items = S.clone(p.items); draft.name = p.name; draft.muscles = S.clone(p.muscles || []); nameIn.value = p.name; draw(); drawMuscles(); sh.close(); } }, [h('div', [h('strong', d), h('small', `${S.s.plan[d].name} · ${S.s.plan[d].items.length} exercises`)])])));
+  function copyDaySheet(plan, day, draft, draw, nameIn, drawMuscles) {
+    const sh = sheet('Copy from…', S.DAYS.filter((d) => d !== day).map((d) => h('button.option', { onclick: () => { const p = plan[d]; draft.items = S.clone(p.items); draft.name = p.name; draft.muscles = S.clone(p.muscles || []); nameIn.value = p.name; draw(); drawMuscles(); sh.close(); } }, [h('div', [h('strong', d), h('small', `${plan[d].name} · ${plan[d].items.length} exercises`)])])));
   }
 
   // ---------- timer layout editor ----------

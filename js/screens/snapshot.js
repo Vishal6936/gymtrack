@@ -1,7 +1,9 @@
 /* Snapshot — read-only view of past data for the day's exercises, for the
  * gym floor. One card open at a time; each shows a history table (date rows ×
  * set columns), green/red dates for volume up/down, the all-time best set
- * highlighted, and a volume trend chart underneath. */
+ * highlighted, and a volume trend chart underneath.
+ * v4: superset / giant-set members appear under a group label (each keeps its
+ * own history), and tick-based exercises show a ✓ / ○ table per session. */
 (function () {
   'use strict';
   const GT = (window.GT = window.GT || {});
@@ -16,14 +18,15 @@
     const date = GT.app.snapDate; const t = S.todayKey();
     const w = S.s.workouts[date];
     // exercises for the day: planned (or switched) list, plus anything swapped/added
+    // list of { id, gid } — gid groups neighbouring items under a "Superset" label
     const ids = [];
-    const pushId = (id) => { if (id && !ids.includes(id)) ids.push(id); };
+    const pushId = (id, gid) => { if (id && !ids.some((x) => x.id === id)) ids.push({ id, gid: gid || null }); };
     // The day's planned list (its saved copy for past days) — each slot shows what
     // was actually done there (a swap) if logged — then any extras. A past day
     // you never opened therefore still shows its plan.
     const planned = S.plannedFor(date); const entries = w ? w.entries : [];
-    planned.forEach((p, i) => { const e = entries.find((x) => x.planIdx === i && S.entryLogged(x)); pushId(e ? e.exId : p.exId); });
-    entries.filter((e) => e.planIdx === null).forEach((e) => pushId(e.exId));
+    planned.forEach((p, i) => { const e = entries.find((x) => x.planIdx === i && S.entryLogged(x)); pushId(e ? e.exId : p.exId, p.gid); });
+    entries.filter((e) => e.planIdx === null).forEach((e) => pushId(e.exId, e.gid));
     const wd = S.weekday(date);
     const views = [['all', 'All'], ['last3', 'Last 3'], ['last5', 'Last 5'], ['month', 'Month'], ['weekday', wd.slice(0, 3) + 's']];
 
@@ -36,7 +39,9 @@
       ])]),
       h('div.card.glass', [h('strong', S.dayLabel(date)), w && w.source.type !== 'plan' ? h('small.swapped.block', `${wd} swapped with ${w.source.label}`) : null,
         h('div.seg.scroll', views.map(([v, l]) => h('button' + (view === v ? '.on' : ''), { onclick: () => { view = v; GT.app.rerender(); } }, l)))]),
-      ids.length ? h('div.cards', ids.map((id) => snapCard(id, date))) : h('div.empty.card.glass', [icon('snap', 32), h('p', 'Nothing planned for this day.')])
+      ids.length ? h('div.cards', S.blocks(ids).map((b) => (!b.gid ? snapCard(ids[b.idx[0]].id, date)
+        : h('section.exgroup', [h('div.exgroup-head.slim', h('strong', S.groupKind(b.idx.length))), ...b.idx.map((i) => snapCard(ids[i].id, date))]))))
+        : h('div.empty.card.glass', [icon('snap', 32), h('p', 'Nothing planned for this day.')])
     );
   }
 
@@ -48,7 +53,41 @@
     return hist;
   }
 
+  // Tick-based exercise: date rows × S1..Sn with ✓ (done) or ○ (not ticked).
+  // No volume, % change or best set — there are no numbers to compare.
+  function tickCard(id, date) {
+    const ex = S.ex(id); const isOpen = open === id; const all = S.tickHistory(id);
+    const last = all.find((x) => x.date <= date);
+    const card = h('article.excard.glass' + (isOpen ? '.open' : ''), { style: { '--m': muscleColor(ex.muscle) } }, [
+      h('div.excard-head', { onclick: () => { open = isOpen ? null : id; GT.app.rerender(); } }, [
+        h('i.mbar'),
+        h('div.excard-title.inline', [h('strong', ex.name), h('span.modebadge', [icon('check', 11), 'Tick']), last ? h('span.mono.small.muted', `${last.done}/${last.total}`) : null]),
+        h('span.chev', icon(isOpen ? 'up' : 'down', 18))
+      ])
+    ]);
+    if (!isOpen) return card;
+    const histAll = filter(all, date);
+    const hist = showAll === id ? histAll : histAll.slice(0, 8);
+    const body = h('div.excard-body');
+    if (!hist.length) { body.append(h('p.muted.small', 'No sessions in this view.')); card.append(body); return card; }
+    const cols = Math.max(1, ...all.map((x) => x.ticks.length));
+    const table = h('table.htable.aligned' + (cols >= 5 ? '.dense' : ''), { style: { minWidth: (46 + cols * 44) + 'px' } }, [
+      h('colgroup', [h('col.c-date'), ...Array.from({ length: cols }, () => h('col'))]),
+      h('thead', h('tr', [h('th', ''), ...Array.from({ length: cols }, (_, i) => h('th', `S${i + 1}`))])),
+      h('tbody', hist.map((x) => h('tr', [h('td.d', { onclick: () => GT.activity.openDate(x.date), title: 'Open in Activity' }, fmtDate(x.date)),
+        ...Array.from({ length: cols }, (_, i) => h('td' + (x.ticks[i] ? '.tickcell' : ''), i < x.ticks.length ? (x.ticks[i] ? '✓' : '○') : '—'))])))
+    ]);
+    body.append(
+      h('div.table-scroll', table),
+      histAll.length > 8 ? h('button.link.showall', { onclick: () => { showAll = showAll === id ? null : id; GT.app.rerender(); } }, showAll === id ? 'Show latest 8' : `Show all ${histAll.length}`) : h('span'),
+      h('small.muted.block', `${all.length} session${all.length === 1 ? '' : 's'} · ${all.reduce((a, x) => a + x.done, 0)} sets ticked in total`)
+    );
+    card.append(body);
+    return card;
+  }
+
   function snapCard(id, date) {
+    if (S.exMode(id) === 'tick') return tickCard(id, date);
     const ex = S.ex(id); const all = S.history(id); const isOpen = open === id;
     const last = all.find((x) => x.date <= date);
     const vol = (x) => S.volumeOf(x.sets); // one shared formula (the D label never changes it)

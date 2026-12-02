@@ -1213,3 +1213,62 @@ html[data-vt="back"]::view-transition-new(page) { animation-name: vt-in-back; }
 .bars-wide .bar-row { grid-template-columns: minmax(84px, 1.1fr) 1fr 74px; }
 .bars-wide .bar-val { white-space: nowrap; }
 .chip.sm { max-width: 100%; overflow: hidden; text-overflow: ellipsis; display: inline-block; line-height: 28px; }
+
+/* =====================================================================
+ * v3 additions: D label, splits, ▲▼ ordering
+ * ===================================================================== */
+:root { --drop: #fb923c; } /* the "D" label colour (Settings → Appearance), distinct from theme, best-set and up/down colours */
+.dmark { color: var(--drop); font-weight: 800; font-size: .78em; margin-left: 3px; letter-spacing: .02em; }
+.setsline { display: inline-flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+
+/* Set rows get one more column for the D toggle: Set · Reps · Weight · D · ✕ */
+.sets-head, .setrow { grid-template-columns: 30px 1fr 1fr 34px 24px; }
+.sets.big .sets-head, .sets.big .setrow { grid-template-columns: 26px 1fr 1fr 32px 20px; }
+.sets-head .dhead { text-align: center; color: var(--drop); opacity: .7; }
+.dtog { display: grid; place-items: center; padding: 0; height: 32px; width: 32px; justify-self: center; border-radius: 9px; font-weight: 800; font-size: 13px; color: var(--muted);
+  background: transparent; border: 1px dashed var(--line-2); transition: all .2s; }
+.dtog.on { color: #1a0d1c; background: var(--drop); border: 1px solid var(--drop); box-shadow: 0 0 12px -2px color-mix(in oklab, var(--drop) 70%, transparent); }
+.dtog:active { transform: scale(.9); }
+
+/* Reorder (Log) and plan editor rows: position number + ▲ ▼ */
+.order-row { display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 12px; border-radius: 16px; box-shadow: 3px 0 0 var(--m, var(--accent)) inset; transition: background .3s; }
+.order-pos { width: 28px; height: 28px; flex: none; display: grid; place-items: center; border-radius: 9px; background: var(--glass-2); font-weight: 700; font-size: 13px; color: var(--muted); }
+.order-btn { width: 44px; height: 44px; background: var(--glass); border: 1px solid var(--line); }
+.order-btn:disabled, .order-btns .icon-btn:disabled { opacity: .3; }
+.order-btns { display: flex; flex-direction: column; gap: 2px; }
+.order-btns .icon-btn { width: 36px; height: 30px; background: var(--glass); border: 1px solid var(--line); }
+.moved { background: color-mix(in oklab, var(--accent) 14%, transparent) !important; }
+
+/* Splits bar in Plan */
+.split-bar { display: flex; flex-direction: column; gap: 10px; }
+.split-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.split-live { color: var(--ok, #4ade80); font-weight: 600; }
+.split-acts { flex-wrap: wrap; }
+
+/* Snapshot table: smaller text, less side padding, D cells, sticky date column */
+[data-screen="snapshot"] .excard.open .excard-body { padding: 0 7px 10px; }
+[data-screen="snapshot"] .table-scroll { margin: 0; }
+.htable.aligned { font-size: 11.5px; letter-spacing: -.01em; }
+.htable.aligned.dense { font-size: 10.5px; }
+.htable.aligned col.c-date { width: 46px; }
+.htable.aligned th { font-size: 9.5px; letter-spacing: .1em; padding: 0 0 5px; }
+.htable.aligned td { padding: 6px 3px; }
+.htable.aligned td.d { padding-left: 4px; font-size: 11px; }
+/* date column stays visible if the table ever scrolls sideways (opaque so numbers slide under it) */
+.htable.aligned th:first-child, .htable.aligned td:first-child { position: sticky; left: 0; z-index: 2; background: #12161d; }
+.htable.aligned td.d.up { background: linear-gradient(rgba(52,211,153,.14), rgba(52,211,153,.14)), #12161d; }
+.htable.aligned td.d.down { background: linear-gradient(rgba(251,113,133,.13), rgba(251,113,133,.13)), #12161d; }
+/* a D-labelled set: normal cell + tiny corner badge (takes no width) */
+.htable.aligned td.dcell { position: relative; } /* a D set looks like a normal cell — only the corner badge marks it */
+.dbadge { position: absolute; top: 1px; right: 2px; font-size: 7.5px; font-weight: 800; line-height: 1; color: var(--drop); letter-spacing: 0; }
+/* D label elsewhere (Log, Activity, history) uses the same colour */
+.dmark { font-size: .8em; }
+
+/* Progress: new analysis cards */
+.chip.up-chip { border-color: color-mix(in oklab, var(--ok) 45%, transparent); }
+.chip.down-chip { border-color: color-mix(in oklab, var(--bad) 45%, transparent); }
+.cmp-row.cmp-head span { font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); }
+/* Drop-set usage bars use the D colour, not the theme gradient */
+.bar-fill.drop { background: var(--drop) !important; }
+/* Snapshot: halve the page's side margin around the exercise cards (14px → 7px each side) */
+[data-screen="snapshot"] .cards { margin-left: -7px; margin-right: -7px; }

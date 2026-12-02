@@ -2,6 +2,9 @@
  * GymTrack v2 — store.js
  * The data layer: state shape, persistence, v1 import, and every
  * derived number the screens show (streaks, completion, history, PRs).
+ * v4 adds two optional things (missing = the old behaviour):
+ *   • exercise.mode = 'tick'  → logged by ticking each set (no reps/weight)
+ *   • plan item .gid           → items sharing a gid form a superset / giant set
  * Screens never touch storage directly; they call GT.store.* and then
  * GT.store.save() so all writes go through one place.
  * ===================================================================== */
@@ -65,14 +68,14 @@
 
   function blankState() {
     return {
-      v: 3,
+      v: 4,
       settings: {
         unit: 'kg', dist: 'cm', theme: 'pearl-gold', accent: 'pearl', highlight: 'gold', progression: 2.5,
         restSec: 90, autoRest: true, sound: true, vibrate: true, keepAwake: true, effects: true,
         height: null, lastBackup: null, backupEveryDays: 7
       },
       muscles: DEFAULT_MUSCLES.slice(),
-      exercises: {},     // id -> { id, name, muscle }
+      exercises: {},     // id -> { id, name, muscle, mode? }  mode 'tick' = tick-based logging
       // Weekly splits. Each split has its own 7-day plan; one split is active.
       // state.plan (non-enumerable getter, see attachPlan) always points at the
       // active split's plan, so the rest of the app can keep reading S.s.plan.
@@ -111,11 +114,14 @@
   }
 
   // Find an exercise by loose name, or create it. Returns the exercise record.
-  function ensureExercise(s, name, muscle) {
+  // mode ('num' | 'tick') is used only when a NEW exercise is created; an
+  // existing exercise keeps the logging type it already has.
+  function ensureExercise(s, name, muscle, mode) {
     const key = canon(name);
     const found = Object.values(s.exercises).find((e) => canon(e.name) === key);
     if (found) return found;
     const ex = { id: uid('ex'), name: String(name).trim(), muscle: muscle || guessMuscle(name) };
+    if (mode === 'tick') ex.mode = 'tick'; // numerical is the default, so it isn't stored
     s.exercises[ex.id] = ex;
     if (!s.muscles.includes(ex.muscle)) s.muscles.push(ex.muscle);
     return ex;
@@ -219,14 +225,16 @@
     Object.values(s.splits).forEach((sp) => DAYS.forEach((d) => {
       if (!sp.plan[d]) sp.plan[d] = { name: 'Rest Day', muscles: [], items: [] };
       sp.plan[d].items.forEach((it) => delete it.drop); // old multi-part drop-set flag, no longer used
+      tidyGroups(sp.plan[d].items); // v4: keep superset members together
     }));
-    Object.values(s.routines || {}).forEach((r) => r.items.forEach((it) => delete it.drop));
+    Object.values(s.routines || {}).forEach((r) => { r.items.forEach((it) => delete it.drop); tidyGroups(r.items); });
     const ok = (st) => Number(st.r) > 0 && st.w !== '' && Number(st.w) >= 0;
     Object.values(s.workouts).forEach((w) => {
       if (!w.source.splitId) w.source.splitId = s.activeSplit; // history before splits = the first split
       w.planned.forEach((p) => delete p.drop);
       w.entries.forEach((e) => {
         delete e.drop;
+        if (e.mode === 'tick') return; // v4 tick entries: their set rows are { tick } only — nothing to convert
         // Warm-ups are no longer part of the app: their rows are dropped.
         e.sets = e.sets.filter((st) => st.t !== 'w');
         // Set types are gone. A drop set is just a label: st.d = true.
@@ -240,9 +248,61 @@
         if (e.done === undefined) e.done = e.sets.some((st) => st.done && ok(st));
       });
     });
-    s.v = 3;
+    s.v = 4;
     attachPlan(s);
     return s;
+  }
+
+  // ---------- supersets / giant sets ----------
+  // A group = a run of neighbouring items (plan items or workout entries)
+  // with the same gid. Members must sit next to each other; a "group" of one
+  // is no group. tidyGroups enforces both rules on a plan/routine list.
+  function tidyGroups(items) {
+    const seen = new Set();
+    for (let i = 0; i < items.length; i++) {
+      const g = items[i].gid; if (!g) continue;
+      // same gid again after a gap → that later run becomes its own group
+      if (seen.has(g) && items[i - 1]?.gid !== g) { const ng = uid('g'); for (let j = i; j < items.length && items[j].gid === g; j++) items[j].gid = ng; }
+      seen.add(items[i].gid);
+    }
+    // drop gids used by only one item
+    const count = {}; items.forEach((it) => { if (it.gid) count[it.gid] = (count[it.gid] || 0) + 1; });
+    items.forEach((it) => { if (it.gid && count[it.gid] < 2) delete it.gid; });
+    return items;
+  }
+  // Splits a list into blocks: { gid, idx: [i, …] }. gid is null for a single
+  // ungrouped item. Works for plan items and workout entries alike.
+  function blocks(list) {
+    const out = [];
+    list.forEach((x, i) => {
+      const last = out[out.length - 1];
+      if (x.gid && last && last.gid === x.gid) last.idx.push(i);
+      else out.push({ gid: x.gid || null, idx: [i] });
+    });
+    // a run of one isn't a group
+    out.forEach((b) => { if (b.idx.length < 2) b.gid = null; });
+    return out;
+  }
+  // "Superset" for 2, "Giant set" for 3+.
+  const groupKind = (n) => (n >= 3 ? 'Giant set' : 'Superset');
+  // Moves members of the same group next to each other (at the first
+  // member's position), keeping everything else in its order. Used on
+  // workout entries after the plan changes.
+  function gatherGroups(list) {
+    const out = []; const placed = new Set();
+    list.forEach((x) => {
+      if (placed.has(x)) return;
+      if (!x.gid) { out.push(x); placed.add(x); return; }
+      list.filter((y) => y.gid === x.gid).forEach((y) => { out.push(y); placed.add(y); });
+    });
+    list.splice(0, list.length, ...out);
+    return list;
+  }
+  // Fresh gids for a copied list (keeps who is grouped with whom).
+  function regroupIds(items) {
+    const map = {};
+    items.forEach((it) => { if (it.gid) it.gid = map[it.gid] || (map[it.gid] = uid('g')); });
+    return items;
   }
 
   // ---------- v1 import ----------
@@ -330,7 +390,7 @@
   // Accepts either a v1 export or a v2 backup file and replaces current state.
   function importAny(text) {
     const data = JSON.parse(text);
-    if (data && (data.v === 2 || data.v === 3) && data.exercises) state = normalize(data);
+    if (data && (data.v === 2 || data.v === 3 || data.v === 4) && data.exercises) state = normalize(data);
     else if (data && (data.logs || data.weeklyPlans)) state = importV1(data);
     else throw new Error('Not a GymTrack backup');
     freezePastDays();
@@ -379,16 +439,30 @@
     const w = state.workouts[date];
     let added = false;
     w.planned.forEach((p, i) => {
-      if (!w.entries.some((e) => e.planIdx === i)) { w.entries.push(newEntry(p.exId, p.sets, i, p.reps)); added = true; }
+      if (!w.entries.some((e) => e.planIdx === i)) { w.entries.push(newEntry(p.exId, p.sets, i, p.reps, p.gid)); added = true; }
     });
     // Put new entries in plan order (extras after). Once the day exists, its
     // order is whatever you drag it to, so we only sort when entries were added.
     if (added) w.entries.sort((a, b) => (a.planIdx ?? 999) - (b.planIdx ?? 999));
     return w;
   }
-  // Each set: { w, r, done, t: 'n', d } — d = true is only the "D" (drop set) label.
-  function newEntry(exId, sets = 3, planIdx = null, reps = '') {
-    return { uid: uid('en'), exId, swappedFrom: null, planIdx, note: '', done: false, targetReps: reps || '', sets: Array.from({ length: sets }, () => ({ w: '', r: '', done: false, t: 'n' })) };
+  // Numerical set: { w, r, done, t: 'n', d } — d = true is only the "D" (drop set) label.
+  // Tick set:      { tick: true|false }
+  // The entry copies its exercise's logging type when it is created
+  // (entry.mode), so changing the exercise later never re-reads a past day.
+  const exMode = (exId) => (state.exercises[exId]?.mode === 'tick' ? 'tick' : 'num');
+  const blankSet = (mode) => (mode === 'tick' ? { tick: false } : { w: '', r: '', done: false, t: 'n' });
+  function newEntry(exId, sets = 3, planIdx = null, reps = '', gid = null) {
+    const mode = exMode(exId);
+    const e = { uid: uid('en'), exId, swappedFrom: null, planIdx, note: '', done: false, targetReps: reps || '', sets: Array.from({ length: sets }, () => blankSet(mode)) };
+    if (mode === 'tick') e.mode = 'tick';
+    if (gid) e.gid = gid;
+    return e;
+  }
+  // Rebuilds an entry's empty set rows for another logging type (same number of rows).
+  function reshapeEntry(e, mode) {
+    if (mode === 'tick') e.mode = 'tick'; else delete e.mode;
+    e.sets = e.sets.map(() => blankSet(mode));
   }
 
   // Switch a date to another weekday's plan or a routine. mode 'replace' drops
@@ -397,7 +471,8 @@
     const items = src.type === 'routine' ? state.routines[src.id].items : state.plan[src.day].items;
     const w = ensureWorkout(date);
     if (mode === 'add') {
-      items.forEach((it) => w.entries.push(newEntry(it.exId, it.sets, null, it.reps)));
+      // appended extras keep their groups, with fresh gids so they can't merge with today's
+      regroupIds(clone(items)).forEach((it) => w.entries.push(newEntry(it.exId, it.sets, null, it.reps, it.gid)));
     } else {
       const keep = w.entries.filter(entryLogged); // never throw away logged sets
       keep.forEach((e) => { e.planIdx = null; });
@@ -413,24 +488,30 @@
 
   // After a weekly-plan edit, push the change into today's and future workouts
   // that still follow the plan, so "3 → 4 sets" shows up in Log immediately.
-  // Logged entries are never touched; only their plan slot is re-matched.
+  // Logged entries are never touched; only their plan slot (and group) is re-matched.
+  // v4: entries with anything typed or ticked are kept too (they used to be rebuilt).
   function syncPlanToOpenWorkouts() {
     const t = todayKey();
     Object.values(state.workouts).forEach((w) => {
       if (w.date < t || w.source.type !== 'plan') return;
       const items = clone(state.plan[weekday(w.date)]?.items || []);
-      const logged = w.entries.filter((e) => entryLogged(e) || e.planIdx === null);
+      const logged = w.entries.filter((e) => entryLogged(e) || entryTouched(e) || e.planIdx === null);
       const used = new Set();
       logged.forEach((e) => {
+        const wasExtra = e.planIdx === null;
         const target = e.swappedFrom || e.exId;
         const i = items.findIndex((p, k) => !used.has(k) && p.exId === target);
         e.planIdx = i >= 0 ? (used.add(i), i) : null;
+        // a planned slot follows the plan's grouping; an extra keeps its own
+        if (i >= 0) { if (items[i].gid) e.gid = items[i].gid; else delete e.gid; }
+        else if (!wasExtra) delete e.gid;
       });
       w.planned = items;
       w.entries = logged;
       // Untouched slots are rebuilt from the plan.
       const p = state.plan[weekday(w.date)]; w.source.name = p.name; w.source.muscles = clone(p.muscles || []); w.source.splitId = state.activeSplit;
       ensureWorkout(w.date);
+      gatherGroups(w.entries); // superset members sit together in Log
     });
   }
 
@@ -454,11 +535,23 @@
   // itself when every set row has weight + reps, or you tap it.
   // The "D" label (st.d) never changes any number: volume, PRs, sets are the
   // weight × reps you typed. All volume goes through setVolume / volumeOf.
-  const setValid = (st) => Number(st.r) > 0 && st.w !== '' && st.w !== null && Number.isFinite(Number(st.w)) && Number(st.w) >= 0;
+  // Tick-based entries (e.mode === 'tick'): a set counts from its tick alone.
+  // They add to set counts and completion, never to reps, volume or PRs —
+  // doneSets() stays numbers-only so every weight calculation is unchanged.
+  const setValid = (st) => Number(st.r) > 0 && st.w !== '' && st.w !== null && st.w !== undefined && Number.isFinite(Number(st.w)) && Number(st.w) >= 0;
   const setVolume = (st) => Number(st.w) * Number(st.r);
-  const entryLogged = (e) => !!e.done && e.sets.some(setValid);
+  const isTick = (e) => e.mode === 'tick';
+  const setTicked = (st) => st.tick === true;
+  const entryLogged = (e) => !!e.done && (isTick(e) ? e.sets.some(setTicked) : e.sets.some(setValid));
   const entryComplete = (e) => !!e.done;
-  const doneSets = (e) => (e.done ? e.sets.filter(setValid) : []);
+  const doneSets = (e) => (e.done && !isTick(e) ? e.sets.filter(setValid) : []);
+  const tickedSets = (e) => (e.done && isTick(e) ? e.sets.filter(setTicked) : []);
+  // Sets that count: valid numerical sets + ticked sets (of exercises marked done).
+  const setCount = (e) => doneSets(e).length + tickedSets(e).length;
+  // Rows filled or ticked so far (counted or not) — for the "n/n" on a card.
+  const filledCount = (e) => (isTick(e) ? e.sets.filter(setTicked).length : e.sets.filter(setValid).length);
+  // Anything typed or ticked at all — such entries are never thrown away.
+  const entryTouched = (e) => (isTick(e) ? e.sets.some(setTicked) : e.sets.some((st) => (st.w !== '' && st.w !== undefined) || (st.r !== '' && st.r !== undefined)));
   const volumeOf = (sets) => sets.reduce((a, st) => a + setVolume(st), 0);
 
   const hasWorkout = (date) => !!state.workouts[date]?.entries.some(entryLogged);
@@ -538,6 +631,31 @@
     });
     return out;
   }
+  // Tick-based sessions of one exercise, newest first: { date, done, total }.
+  function tickHistory(exId) {
+    const out = [];
+    Object.keys(state.workouts).sort().reverse().forEach((date) => {
+      const es = state.workouts[date].entries.filter((e) => e.exId === exId && isTick(e) && entryLogged(e));
+      if (es.length) out.push({ date, done: es.reduce((a, e) => a + tickedSets(e).length, 0), total: es.reduce((a, e) => a + e.sets.length, 0), ticks: es.flatMap((e) => e.sets.map(setTicked)) });
+    });
+    return out;
+  }
+  // Every date an exercise was done, numerical or ticked (newest first).
+  const sessionDates = (exId) => [...new Set([...history(exId).map((x) => x.date), ...tickHistory(exId).map((x) => x.date)])].sort().reverse();
+
+  // Change an exercise's logging type. Past days keep what they were; today's
+  // and future entries that are still empty switch to the new type.
+  function setExerciseMode(exId, mode) {
+    const ex = state.exercises[exId]; if (!ex) return;
+    if (mode === 'tick') ex.mode = 'tick'; else delete ex.mode;
+    const t = todayKey();
+    Object.values(state.workouts).forEach((w) => {
+      if (w.date < t) return;
+      w.entries.forEach((e) => { if (e.exId === exId && !e.done && !entryTouched(e) && (isTick(e) ? 'tick' : 'num') !== mode) reshapeEntry(e, mode); });
+    });
+    save();
+  }
+
   const e1rm = (w, r) => (r <= 1 ? w : w * (1 + r / 30)); // Epley estimate
   function prFor(exId) {
     const h = history(exId); if (!h.length) return null;
@@ -589,7 +707,8 @@
       const logged = w.entries.filter(entryLogged); if (!logged.length) return;
       workouts++; exercises += logged.length;
       if (w.durationSec) { dur += w.durationSec; durN++; }
-      logged.forEach((e) => { const ds = doneSets(e); sets += ds.length; reps += ds.reduce((a, st) => a + Number(st.r), 0); volume += volumeOf(ds); const m = state.exercises[e.exId]?.muscle || 'Other'; byMuscle[m] = (byMuscle[m] || 0) + ds.length; });
+      // sets and sets-per-muscle include ticked sets; reps and volume are numbers only
+      logged.forEach((e) => { const ds = doneSets(e); const n = setCount(e); sets += n; reps += ds.reduce((a, st) => a + Number(st.r), 0); volume += volumeOf(ds); const m = state.exercises[e.exId]?.muscle || 'Other'; byMuscle[m] = (byMuscle[m] || 0) + n; });
     });
     for (let d = from; d <= to; d = addDays(d, 1)) { const c = completion(d); if (c !== null) comps.push(c); }
     return { workouts, sets, reps, volume, exercises, avgDur: durN ? dur / durN : 0, byMuscle, completion: comps.length ? comps.reduce((a, b) => a + b, 0) / comps.length : 0, plannedDays: comps.length };
@@ -609,7 +728,7 @@
     const id = uid('sp');
     const src = copyFrom && state.splits[copyFrom];
     const plan = {};
-    DAYS.forEach((d) => { plan[d] = src ? clone(src.plan[d]) : { name: 'Rest Day', muscles: [], items: [] }; });
+    DAYS.forEach((d) => { plan[d] = src ? clone(src.plan[d]) : { name: 'Rest Day', muscles: [], items: [] }; if (src) regroupIds(plan[d].items); });
     state.splits[id] = { id, name: String(name || 'New split').trim(), plan };
     save();
     return id;
@@ -625,7 +744,10 @@
     get s() { return state; },
     load, save, flushNow, importAny, importV1,
     onChange: (fn) => listeners.add(fn),
-    ensureExercise: (name, muscle) => ensureExercise(state, name, muscle),
+    ensureExercise: (name, muscle, mode) => ensureExercise(state, name, muscle, mode),
+    exMode, reshapeEntry, setExerciseMode,
+    isTick, setTicked, tickedSets, setCount, filledCount, entryTouched, tickHistory, sessionDates,
+    tidyGroups, blocks, groupKind, regroupIds, gatherGroups,
     ex: (id) => state.exercises[id] || { id, name: 'Unknown exercise', muscle: 'Other' },
     plannedFor, dayLabel, musclesFor, ensureWorkout, newEntry, switchWorkout, syncPlanToOpenWorkouts,
     setValid, entryLogged, entryComplete, doneSets, volumeOf,

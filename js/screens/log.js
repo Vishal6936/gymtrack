@@ -4,6 +4,8 @@
  *   • Overview: collapsible cards, one open at a time (as in v1)
  *   • Focus: one exercise full-screen, swipe left/right between exercises
  * Everything autosaves; "Finish" stamps duration and shows a summary.
+ * v4: tick-based exercises show "Set 1 / Set 2 …" rows with a tick each;
+ * superset / giant-set members sit under one group heading.
  * ===================================================================== */
 (function () {
   'use strict';
@@ -36,7 +38,7 @@
     const w = W(); S.save(); // silent: just opening a day isn't an edit
     const { done, total } = S.plannedDoneCount(date);
     const allSets = w.entries.reduce((a, e) => a + e.sets.length, 0);
-    const doneSets = w.entries.reduce((a, e) => a + S.doneSets(e).length, 0); // sets of ticked exercises
+    const doneSets = w.entries.reduce((a, e) => a + S.setCount(e), 0); // sets of ticked exercises (numerical + ticked sets)
     if (!openUid || !w.entries.some((e) => e.uid === openUid)) openUid = (w.entries.find((e) => !S.entryComplete(e)) || {}).uid || null;
 
     // the name stored at swap time, so renaming a plan day later doesn't rewrite this
@@ -72,34 +74,87 @@
     ]);
   }
 
+  // Cards in workout order. Neighbouring entries with the same gid are shown
+  // under one "A · Superset" heading; each member is still its own card.
   function cardList(w) {
-    return h('div.cards', w.entries.map((e, i) => (reorder ? orderRow(w, e, i) : card(e))));
+    if (reorder) return h('div.cards', orderRows(w));
+    const tags = groupTags(w);
+    return h('div.cards', S.blocks(w.entries).map((b) => (!b.gid ? card(w.entries[b.idx[0]])
+      : h('section.exgroup', { 'data-gid': b.gid }, [groupHead(w, b, tags), ...b.idx.map((i) => card(w.entries[i]))]))));
   }
+  // uid → { tag: 'A1', letter: 'A', n, k } for every entry inside a group.
+  function groupTags(w) {
+    const t = {}; let L = 0;
+    S.blocks(w.entries).forEach((b) => { if (!b.gid) return; const c = String.fromCharCode(65 + L++); b.idx.forEach((i, k) => { t[w.entries[i].uid] = { tag: c + (k + 1), letter: c, n: b.idx.length, k }; }); });
+    return t;
+  }
+  // Group heading: "A · Superset", member names, and how many members are done.
+  // It is a summary only — each exercise counts on its own for completion.
+  function groupHead(w, b, tags) {
+    const ms = b.idx.map((i) => w.entries[i]); const done = ms.filter(S.entryComplete).length;
+    return h('div.exgroup-head' + (done === ms.length ? '.done' : ''), { 'data-gid': b.gid }, [
+      h('div.row.between', [
+        h('div.grow', [h('strong', `${tags[ms[0].uid].letter} · ${S.groupKind(ms.length)}`), h('small.muted.block', ms.map((e) => S.ex(e.exId).name).join(' + '))]),
+        h('span.mono.small.exgroup-count', `${done}/${ms.length} done`)
+      ]),
+      h('div.exgroup-bar', h('b', { style: { width: (done / ms.length) * 100 + '%' } }))
+    ]);
+  }
+  function refreshGroupHead(e) {
+    if (!e.gid || !root) return;
+    const w = W(); const b = S.blocks(w.entries).find((x) => x.gid === e.gid && x.idx.some((i) => w.entries[i] === e)); if (!b) return;
+    const el = root.querySelector(`.exgroup-head[data-gid="${e.gid}"]`); if (el) el.replaceWith(groupHead(w, b, groupTags(w)));
+  }
+
   // Reorder mode: position · name · ▲ ▼ (no dragging — taps are reliable on a phone).
-  function orderRow(w, e, i) {
-    const ex = S.ex(e.exId); const n = w.entries.length;
-    const move = (to) => {
-      const [x] = w.entries.splice(i, 1); w.entries.splice(to, 0, x); save(); haptic(6);
-      GT.app.rerender();
-      // keep the moved row in view and briefly highlight it
-      requestAnimationFrame(() => { const el = root && root.querySelector(`.order-row[data-uid="${e.uid}"]`); if (el) { el.classList.add('moved'); el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); setTimeout(() => el.classList.remove('moved'), 700); } });
+  // A group moves as one block (arrows on its heading); members move only inside it.
+  function orderRows(w) {
+    const bl = S.blocks(w.entries); const tags = groupTags(w);
+    // keep the moved row in view and briefly highlight it
+    const after = (uid) => {
+      save(); haptic(6); GT.app.rerender();
+      requestAnimationFrame(() => { const el = root && root.querySelector(`[data-uid="${uid}"]`); if (el) { el.classList.add('moved'); el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); setTimeout(() => el.classList.remove('moved'), 700); } });
     };
+    const moveBlock = (bi, dir) => {
+      const uid = w.entries[bl[bi].idx[0]].uid; const j = bi + dir;
+      const b2 = bl.slice(); [b2[bi], b2[j]] = [b2[j], b2[bi]];
+      const es = w.entries.slice(); w.entries.splice(0, es.length, ...b2.flatMap((b) => b.idx.map((i) => es[i])));
+      after(uid);
+    };
+    const moveIn = (i, dir) => { const es = w.entries; const uid = es[i].uid; [es[i], es[i + dir]] = [es[i + dir], es[i]]; after(uid); };
+    return bl.map((b, bi) => {
+      const up = bi > 0 ? () => moveBlock(bi, -1) : null; const down = bi < bl.length - 1 ? () => moveBlock(bi, 1) : null;
+      if (!b.gid) { const i = b.idx[0]; return orderRow(w.entries[i], String(i + 1), up, down); }
+      const first = w.entries[b.idx[0]];
+      return h('div.order-group', { 'data-uid': first.uid }, [
+        h('div.order-group-head', [
+          h('strong.grow', `${tags[first.uid].letter} · ${S.groupKind(b.idx.length)}`),
+          h('button.icon-btn.order-btn', { onclick: up, disabled: !up, 'aria-label': 'Move group up' }, icon('up', 18)),
+          h('button.icon-btn.order-btn', { onclick: down, disabled: !down, 'aria-label': 'Move group down' }, icon('down', 18))
+        ]),
+        ...b.idx.map((i, k) => orderRow(w.entries[i], tags[w.entries[i].uid].tag, k > 0 ? () => moveIn(i, -1) : null, k < b.idx.length - 1 ? () => moveIn(i, 1) : null))
+      ]);
+    });
+  }
+  function orderRow(e, pos, up, down) {
+    const ex = S.ex(e.exId);
     return h('div.order-row.glass' + (e.done ? '.done' : ''), { 'data-uid': e.uid, style: { '--m': muscleColor(ex.muscle) } }, [
-      h('span.order-pos.mono', String(i + 1)),
+      h('span.order-pos.mono', pos),
       h('div.grow', [h('strong', ex.name), h('small.muted.block', ex.muscle)]),
-      h('button.icon-btn.order-btn', { onclick: () => move(i - 1), disabled: i === 0, 'aria-label': `Move ${ex.name} up` }, icon('up', 18)),
-      h('button.icon-btn.order-btn', { onclick: () => move(i + 1), disabled: i === n - 1, 'aria-label': `Move ${ex.name} down` }, icon('down', 18))
+      h('button.icon-btn.order-btn', { onclick: up, disabled: !up, 'aria-label': `Move ${ex.name} up` }, icon('up', 18)),
+      h('button.icon-btn.order-btn', { onclick: down, disabled: !down, 'aria-label': `Move ${ex.name} down` }, icon('down', 18))
     ]);
   }
 
   // ---------- overview card ----------
   function card(e) {
     const ex = S.ex(e.exId); const complete = S.entryComplete(e); const open = e.uid === openUid;
-    const nd = e.sets.filter(S.setValid).length; // rows with weight + reps filled
-    const el = h('article.excard.glass' + (complete ? '.done' : '') + (open ? '.open' : ''), { 'data-uid': e.uid, style: { '--m': muscleColor(ex.muscle) } }, [
+    const nd = S.filledCount(e); // rows filled (weight + reps) or ticked
+    const tg = e.gid ? groupTags(W())[e.uid] : null; // "A1" inside a superset
+    const el = h('article.excard.glass' + (complete ? '.done' : '') + (open ? '.open' : '') + (tg ? '.in-group' : ''), { 'data-uid': e.uid, style: { '--m': muscleColor(ex.muscle) } }, [
       h('div.excard-head', { onclick: () => toggle(e.uid) }, [
         h('i.mbar'),
-        h('div.excard-title', [h('strong', ex.name), e.swappedFrom ? h('small.swapped', ['↪ Swapped from ', S.ex(e.swappedFrom).name]) : null]),
+        h('div.excard-title', [h('strong', [tg ? h('span.gtag', tg.tag) : null, ex.name, S.isTick(e) ? h('span.modebadge', [icon('check', 11), 'Tick']) : null]), e.swappedFrom ? h('small.swapped', ['↪ Swapped from ', S.ex(e.swappedFrom).name]) : null]),
         // the n/n count only appears once something is logged
         h('span.setcount.mono', nd ? `${nd}/${e.sets.length}` : ''),
         // hollow ring = untouched, half ring = some sets filled (saved, not counted yet), green = done
@@ -146,12 +201,14 @@
     // Finish's enabled state depends on whether anything is ticked, so redraw
     // the action area too (this was the "Finish does nothing" bug).
     const act = root.querySelector('.log-actions'); if (act) act.replaceWith(actions(W(), GT.app.logDate));
+    refreshGroupHead(e);
     const head = root.querySelector('.log-head');
-    if (head) { const w = W(); const all = w.entries.reduce((a, x) => a + x.sets.length, 0); const d = w.entries.reduce((a, x) => a + S.doneSets(x).length, 0); head.querySelector('.progress div').style.width = (all ? (d / all) * 100 : 0) + '%'; const { done, total } = S.plannedDoneCount(GT.app.logDate); head.querySelector('small').textContent = `${done}/${total} planned · ${d}/${all} sets`; }
+    if (head) { const w = W(); const all = w.entries.reduce((a, x) => a + x.sets.length, 0); const d = w.entries.reduce((a, x) => a + S.setCount(x), 0); head.querySelector('.progress div').style.width = (all ? (d / all) * 100 : 0) + '%'; const { done, total } = S.plannedDoneCount(GT.app.logDate); head.querySelector('small').textContent = `${done}/${total} planned · ${d}/${all} sets`; }
   }
 
   // Expanded card content: last session, suggestion, set rows, tools.
   function body(e, big = false) {
+    if (S.isTick(e)) return tickBody(e, big);
     const ex = S.ex(e.exId); const date = GT.app.logDate;
     const last = S.history(e.exId).find((x) => x.date < date) || S.history(e.exId).find((x) => x.date !== date);
     const parts = [];
@@ -175,6 +232,39 @@
     return parts;
   }
   const plannedReps = (e) => (e.planIdx !== null ? W().planned[e.planIdx]?.reps : '') || '';
+
+  // Tick-based exercise: "Set 1  [✓]", "Set 2  [ ]" … No reps, weight, D or Copy.
+  // The last session is shown as "3/3 ✓" for reference; nothing is pre-ticked.
+  function tickBody(e, big) {
+    const date = GT.app.logDate; const th = S.tickHistory(e.exId);
+    const last = th.find((x) => x.date < date) || th.find((x) => x.date !== date);
+    return [
+      last ? h('div.lastline', [h('div.lastline-txt', [h('span.lastdate', fmtDate(last.date)), h('span.mono', `${last.done}/${last.total} sets ✓`)])]) : h('p.muted.small', 'First time logging this exercise.'),
+      h('div.ticksets' + (big ? '.big' : ''), e.sets.map((st, i) => tickRow(e, st, i))),
+      h('div.excard-tools', [
+        h('button.chip', { onclick: () => { e.sets.push({ tick: false }); save(); rerenderEntry(e); haptic(8); } }, [icon('plus', 14), 'Set']),
+        e.swappedFrom ? h('button.chip', { onclick: () => undoSwap(e) }, [icon('undo', 14), 'Undo swap']) : h('button.chip', { onclick: () => swapSheet(e) }, [icon('swap', 14), 'Swap']),
+        e.planIdx === null ? h('button.chip.danger', { onclick: () => removeEntry(e) }, [icon('trash', 14), 'Remove']) : null
+      ])
+    ];
+  }
+  function tickRow(e, st, i) {
+    const box = h('button.tickbox' + (st.tick ? '.on' : ''), { 'aria-pressed': String(!!st.tick), 'aria-label': `Set ${i + 1} done`, onclick: () => {
+      st.tick = !st.tick; haptic(st.tick ? 10 : 6);
+      // update in place (no rebuild), then check whether the exercise is now complete
+      box.classList.toggle('on', st.tick); box.setAttribute('aria-pressed', String(st.tick)); rowEl.classList.toggle('filled', st.tick);
+      autoComplete(e);
+    } }, icon('check', 18));
+    const rowEl = h('div.tickrow' + (st.tick ? '.filled' : ''), [
+      h('span.ticklabel', `Set ${i + 1}`),
+      box,
+      e.sets.length > 1 ? h('button.setdel', { onclick: () => {
+        const [removed] = e.sets.splice(i, 1); save(); autoComplete(e, true);
+        toast(`Set ${i + 1} removed`, 'ok', { label: 'Undo', fn: () => { e.sets.splice(i, 0, removed); save(); rerenderEntry(e); } });
+      }, 'aria-label': 'Delete set' }, icon('x', 14)) : h('span')
+    ]);
+    return rowEl;
+  }
 
   // The small "D" button at the end of each set row marks it as a drop set.
   // It is only a label: tap again to remove it. Numbers are never affected.
@@ -218,10 +308,11 @@
     ]);
   }
 
-  // v1 behaviour: once every set row has weight + reps, the exercise tick
-  // turns green by itself. Clearing every row turns it back off.
+  // v1 behaviour: once every set row has weight + reps (or every tick-based
+  // set is ticked), the exercise tick turns green by itself. Clearing every
+  // row turns it back off.
   function autoComplete(e, forceRedraw) {
-    const filled = e.sets.filter(S.setValid).length;
+    const filled = S.filledCount(e);
     if (!e.done && e.sets.length && filled === e.sets.length) { complete(e); return; }
     if (e.done && filled === 0) { e.done = false; save(); rerenderEntry(e); return; }
     save();
@@ -230,7 +321,7 @@
   }
   // Update just the n/n counter on a card without rebuilding inputs (keeps keyboard focus).
   function refreshHead(e) {
-    const n = e.sets.filter(S.setValid).length;
+    const n = S.filledCount(e);
     const c = root.querySelector(`.excard[data-uid="${e.uid}"] .setcount`); if (c) c.textContent = n ? `${n}/${e.sets.length}` : '';
     const tk = root.querySelector(`.excard[data-uid="${e.uid}"] .tick`); if (tk && !e.done) tk.classList.toggle('partial', n > 0);
   }
@@ -259,6 +350,17 @@
   // The single tick beside the exercise name. Off → fills any empty boxes
   // from last session (or planned reps) and marks the exercise done. On → undo.
   function toggleAll(e) {
+    // Tick-based: the main tick ticks every set; unticking clears them (with Undo).
+    if (S.isTick(e)) {
+      if (e.done) {
+        const prev = e.sets.map((st) => st.tick);
+        e.done = false; e.sets.forEach((st) => { st.tick = false; }); save(); haptic(8); rerenderEntry(e);
+        toast(`${S.ex(e.exId).name} unticked`, 'ok', { label: 'Undo', fn: () => { e.sets.forEach((st, i) => { st.tick = prev[i]; }); e.done = true; save(); rerenderEntry(e); } });
+        return;
+      }
+      e.sets.forEach((st) => { st.tick = true; });
+      complete(e); return;
+    }
     if (e.done) { e.done = false; save(); haptic(8); rerenderEntry(e); return; }
     const last = S.history(e.exId).find((x) => x.date < GT.app.logDate);
     e.sets.forEach((st, i) => {
@@ -279,13 +381,13 @@
   // ---------- focus view ----------
   function focusView(w) {
     focusIdx = Math.min(Math.max(0, focusIdx), w.entries.length - 1);
-    const e = w.entries[focusIdx]; const ex = S.ex(e.exId);
+    const e = w.entries[focusIdx]; const ex = S.ex(e.exId); const tg = groupTags(w)[e.uid];
     const hist = S.history(e.exId).filter((x) => x.date !== GT.app.logDate).slice(0, 3);
     const el = h('section.focus.glass' + (S.entryComplete(e) ? '.done' : ''), { style: { '--m': muscleColor(ex.muscle) } }, [
       h('div.focus-dots', w.entries.map((x, i) => h('i' + (i === focusIdx ? '.on' : '') + (S.entryComplete(x) ? '.ok' : ''), { onclick: () => { focusIdx = i; GT.app.rerender(); } }))),
       h('div.focus-head', [
         h('button.icon-btn', { onclick: () => { focusIdx--; GT.app.rerender(); }, disabled: focusIdx === 0, 'aria-label': 'Previous exercise' }, icon('left')),
-        h('div.center', [h('small.eyebrow', `${focusIdx + 1} of ${w.entries.length} · ${ex.muscle}`), h('h2', ex.name), e.swappedFrom ? h('small.swapped', ['↪ Swapped from ', S.ex(e.swappedFrom).name]) : null]),
+        h('div.center', [h('small.eyebrow', `${focusIdx + 1} of ${w.entries.length} · ${tg ? `${tg.tag} · ${S.groupKind(tg.n)}` : ex.muscle}`), h('h2', ex.name), S.isTick(e) ? h('span.modebadge', [icon('check', 11), 'Tick']) : null, e.swappedFrom ? h('small.swapped', ['↪ Swapped from ', S.ex(e.swappedFrom).name]) : null]),
         h('button.icon-btn', { onclick: () => { focusIdx++; GT.app.rerender(); }, disabled: focusIdx === w.entries.length - 1, 'aria-label': 'Next exercise' }, icon('right'))
       ]),
       // the same single tick as the list view; goes green by itself when every set is filled
@@ -338,7 +440,7 @@
     const input = h('input.field', { placeholder: 'Search or type a new exercise…', type: 'search' });
     const list = h('div.picklist');
     const draw = () => {
-      const q = input.value.trim(); const qc = S.canon(q); list.innerHTML = '';
+      const q = input.value.trim(); const qc = S.canon(q); list.innerHTML = ''; // (list rows show "· tick" for tick-based exercises)
       const all = Object.values(S.s.exercises).filter((e) => !opts.exclude || e.id !== opts.exclude);
       const match = all.filter((e) => !qc || S.canon(e.name).includes(qc));
       if (q && !all.some((e) => S.canon(e.name) === qc)) {
@@ -350,28 +452,44 @@
       const order = opts.muscleFirst ? [opts.muscleFirst, ...Object.keys(groups).filter((m) => m !== opts.muscleFirst)] : Object.keys(groups).sort();
       order.forEach((m) => { if (!groups[m]) return; list.append(h('p.section-label', [h('i.dot', { style: { background: muscleColor(m) } }), m])); groups[m].sort((a, b) => a.name.localeCompare(b.name)).forEach((e) => list.append(item(e))); });
     };
-    const item = (e, label) => h('button.option', { onclick: () => { sh.close(); onPick(e.id); } }, [h('div', [h('strong', e.name), h('small', label || `${S.history(e.id).length} sessions logged`)]), icon('right')]);
+    const item = (e, label) => h('button.option', { onclick: () => { sh.close(); onPick(e.id); } }, [h('div', [h('strong', e.name), h('small', label || `${S.sessionDates(e.id).length} sessions logged${S.exMode(e.id) === 'tick' ? ' · tick' : ''}`)]), icon('right')]);
     input.addEventListener('input', draw);
     const sh = sheet(title, [input, list], { full: true });
     draw();
   }
+  // New exercise: name → muscle group → logging type (Numerical or Tick).
+  // The logging type then applies wherever the exercise is used.
   function newExerciseSheet(name, done) {
     const sel = h('select.field', S.s.muscles.map((m) => h('option', { value: m, selected: m === S.guessMuscle(name) }, m)));
     const nm = h('input.field', { value: name });
-    const sh = sheet('New exercise', [h('label.field-label', 'Name'), nm, h('label.field-label', 'Muscle group'), sel], { footer: [h('button.btn.primary.wide', { onclick: () => { const ex = S.ensureExercise(nm.value.trim() || name, sel.value); save(); sh.close(); done(ex.id); } }, 'Create')] });
+    let mode = 'num'; const modeWrap = h('div');
+    const drawMode = () => { modeWrap.innerHTML = ''; modeWrap.append(GT.plan.modePicker(mode, (m) => { mode = m; drawMode(); })); };
+    drawMode();
+    const sh = sheet('New exercise', [h('label.field-label', 'Name'), nm, h('label.field-label', 'Muscle group'), sel, h('label.field-label', 'Logging type'), modeWrap], { footer: [h('button.btn.primary.wide', { onclick: () => {
+      const n = nm.value.trim() || name;
+      const existed = Object.values(S.s.exercises).some((x) => S.canon(x.name) === S.canon(n));
+      const ex = S.ensureExercise(n, sel.value, mode); save(); sh.close();
+      // the name matched an exercise you already have — it keeps its own type
+      if (existed && S.exMode(ex.id) !== mode) toast(`${ex.name} already exists and stays ${S.exMode(ex.id) === 'tick' ? 'tick-based' : 'numerical'}`);
+      done(ex.id);
+    } }, 'Create')] });
   }
 
   function swapSheet(e) {
     const ex = S.ex(e.exId); const mem = S.swapMemory(e.exId);
     pickExercise(`Swap ${ex.name}`, (newId) => {
       if (e.done) { toast('Untick this exercise before swapping it', 'error'); return; }
-      e.swappedFrom = e.exId; e.exId = newId; save(); GT.app.rerender();
+      e.swappedFrom = e.exId; e.exId = newId;
+      // the new exercise brings its own logging type; set rows are rebuilt if it differs
+      const m = S.exMode(newId); if ((S.isTick(e) ? 'tick' : 'num') !== m) S.reshapeEntry(e, m);
+      save(); GT.app.rerender();
       toast(`Swapped to ${S.ex(newId).name}`, 'ok', { label: 'Undo', fn: () => undoSwap(e) });
     }, { exclude: e.exId, top: mem.map(([id, n]) => [id, `Swapped in ${n}× before`]), topLabel: 'You usually swap with', muscleFirst: ex.muscle });
   }
   async function undoSwap(e) {
     if (S.entryLogged(e) && !(await confirm('This clears the sets logged for the swapped exercise.', 'Undo swap', true))) return;
-    e.exId = e.swappedFrom; e.swappedFrom = null; e.done = false; e.sets.forEach((st) => { st.w = ''; st.r = ''; }); save(); GT.app.rerender();
+    // back to the original exercise with empty rows in its own logging type
+    e.exId = e.swappedFrom; e.swappedFrom = null; e.done = false; S.reshapeEntry(e, S.exMode(e.exId)); save(); GT.app.rerender();
   }
   function removeEntry(e) {
     const w = W(); const at = w.entries.indexOf(e); w.entries.splice(at, 1); save(); GT.app.rerender();
@@ -385,7 +503,7 @@
     // time would be meaningless. Finish just marks the day and shows a summary.
     w.finishedAt = Date.now(); save();
     const logged = w.entries.filter(S.entryLogged);
-    const sets = logged.reduce((a, e) => a + S.doneSets(e).length, 0);
+    const sets = logged.reduce((a, e) => a + S.setCount(e), 0); // ticked sets count too; volume and PRs stay numbers-only
     const vol = logged.reduce((a, e) => a + S.volumeOf(S.doneSets(e)), 0);
     const prs = S.prsOn(w.date);
     // compare with the previous workout of the same label

@@ -3,7 +3,9 @@
  * and "Update split" makes it the active split from today (Log follows it).
  * "Original split" is the built-in default week. One editor handles plan days
  * and routines; edits to the ACTIVE split flow straight into today's Log.
- * Exercises are ordered with ▲ ▼ buttons (no dragging). */
+ * Exercises are ordered with ▲ ▼ buttons (no dragging).
+ * v4: exercises can be grouped into a superset (2) or giant set (3+), and
+ * tick-based exercises show only a sets counter (no reps). */
 (function () {
   'use strict';
   const GT = (window.GT = window.GT || {});
@@ -28,7 +30,7 @@
         return h('article.card.glass.plan-day' + (now ? '.is-today' : ''), { onclick: () => editItems({ kind: 'day', day: d, splitId: sp.id }) }, [
           h('div.row.between', [h('div', [h('small.eyebrow', d + (now ? ' · today' : '')), h('strong', p.items.length ? p.name : 'Rest Day')]), h('span.mono.muted', `${p.items.length} ex · ${p.items.reduce((a, i) => a + i.sets, 0)} sets`)]),
           h('div.chips.tight', (p.muscles || []).map((m) => h('span.mchip', { style: { '--m': muscleColor(m) } }, m))),
-          p.items.length ? h('ol.plan-list', p.items.map((it) => h('li', [h('span', S.ex(it.exId).name), h('span.mono.muted', `${it.sets}×${it.reps}`)]))) : null
+          p.items.length ? planList(p.items) : null
         ]);
       })));
     } else if (section === 'routines') {
@@ -36,7 +38,7 @@
       root.append(
         h('div.cards', list.map((r) => h('article.card.glass.plan-day', { onclick: () => editItems({ kind: 'routine', id: r.id }) }, [
           h('div.row.between', [h('strong', r.name), h('span.mono.muted', `${r.items.length} ex`)]),
-          h('ol.plan-list', r.items.slice(0, 6).map((it) => h('li', [h('span', S.ex(it.exId).name), h('span.mono.muted', `${it.sets}×${it.reps}`)])))
+          planList(r.items.slice(0, 6))
         ]))),
         h('button.btn.primary.wide', { onclick: async () => { const name = await prompt('Name this workout', '', 'e.g. Arms Annihilation'); if (!name) return; const id = S.uid('rt'); S.s.routines[id] = { id, name, items: [] }; S.save(); editItems({ kind: 'routine', id }); } }, [icon('plus', 18), 'New saved workout'])
       );
@@ -51,6 +53,16 @@
         h('button.btn.primary.wide', { onclick: () => { const id = S.uid('tl'); cfg.layouts[id] = { id, name: 'New session', phases: [{ name: 'Warm-up', sec: 600 }, { name: 'Workout', sec: 3600 }] }; S.save(); editLayout(id); } }, [icon('plus', 18), 'New timer session'])
       );
     }
+  }
+
+  // "3×12" for numerical exercises, "3 sets ✓" for tick-based ones.
+  const itemLabel = (it) => (S.exMode(it.exId) === 'tick' ? `${it.sets} sets ✓` : `${it.sets}×${it.reps}`);
+  // Read-only list for the day / saved-workout cards. Grouped exercises sit
+  // inside a small "Superset" / "Giant set" bracket.
+  function planList(items) {
+    const li = (it) => h('li', [h('span', S.ex(it.exId).name), h('span.mono.muted', itemLabel(it))]);
+    return h('ol.plan-list', S.blocks(items).map((b) => (!b.gid ? li(items[b.idx[0]])
+      : h('li.plan-group', [h('small.group-tag', S.groupKind(b.idx.length)), h('ol.plan-list.inner', b.idx.map((i) => li(items[i])))]))));
   }
 
   // ---------- splits ----------
@@ -108,41 +120,120 @@
       [...S.s.muscles, 'Rest'].forEach((m) => { const on = (draft.muscles || []).includes(m);
         muscleWrap.append(h('button.mchip.toggle' + (on ? '.on' : ''), { style: { '--m': muscleColor(m) }, onclick: () => { draft.muscles = on ? draft.muscles.filter((x) => x !== m) : [...(draft.muscles || []), m]; drawMuscles(); } }, m)); });
     };
+    // Grouping: "Group exercises" turns on select mode; pick 2+ rows, then
+    // "Make superset" (2) or "Make giant set" (3+). Picked rows move together.
+    let selecting = false; const sel = new Set();
+    const groupBar = h('div.group-bar');
+    const tidy = () => S.tidyGroups(draft.items);
+    // briefly highlight a row after it moves, and keep it in view
+    const flash = (item) => { const k = draft.items.indexOf(item); const row = list.querySelector(`[data-i="${k}"]`); if (row) { row.classList.add('moved'); setTimeout(() => row.classList.remove('moved'), 600); row.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } };
+    // ▲ ▼ on an ungrouped row or a group header move that whole block past the next block
+    const moveBlock = (bi, dir) => {
+      const bl = S.blocks(draft.items); const j = bi + dir; if (j < 0 || j >= bl.length) return;
+      const first = draft.items[bl[bi].idx[0]];
+      [bl[bi], bl[j]] = [bl[j], bl[bi]];
+      const items = draft.items; draft.items = bl.flatMap((b) => b.idx.map((i) => items[i]));
+      draw(); GT.ui.haptic(5); flash(first);
+    };
+    // ▲ ▼ on a group member only reorder inside its group
+    const moveInGroup = (i, dir) => { const it = draft.items[i]; [draft.items[i], draft.items[i + dir]] = [draft.items[i + dir], draft.items[i]]; draw(); GT.ui.haptic(5); flash(it); };
+    const removeAt = (i) => { draft.items.splice(i, 1); tidy(); draw(); }; // a group left with one member dissolves
+    // "Ungroup" takes a member out and places it just after its group
+    const ungroup = (i, b) => { const it = draft.items[i]; delete it.gid; draft.items.splice(i, 1); draft.items.splice(b.idx[b.idx.length - 1], 0, it); tidy(); draw(); flash(it); };
+    const makeGroup = () => {
+      const idx = [...sel].sort((a, b) => a - b); if (idx.length < 2) return;
+      const gid = S.uid('g'); const picked = idx.map((i) => draft.items[i]);
+      const rest = draft.items.filter((_, i) => !sel.has(i));
+      const at = idx[0] - idx.filter((i) => i < idx[0]).length; // where the first picked row was
+      picked.forEach((it) => { it.gid = gid; });
+      rest.splice(at, 0, ...picked); draft.items = rest; tidy();
+      selecting = false; sel.clear(); draw(); GT.ui.haptic([10, 30, 10]);
+      toast(`${S.groupKind(picked.length)} created`);
+    };
+
+    const row = (it, i, o) => {
+      const ex = S.ex(it.exId); const tick = S.exMode(it.exId) === 'tick';
+      const ctrl = selecting
+        ? [h('button.selbox' + (sel.has(i) ? '.on' : ''), { onclick: () => { sel.has(i) ? sel.delete(i) : sel.add(i); draw(); }, 'aria-label': `Select ${ex.name}`, 'aria-pressed': String(sel.has(i)) }, icon('check', 16))]
+        : [h('div.order-btns', [
+            h('button.icon-btn.sm.mv-up', { onclick: o.up, disabled: !o.up, 'aria-label': `Move ${ex.name} up` }, icon('up', 16)),
+            h('button.icon-btn.sm.mv-down', { onclick: o.down, disabled: !o.down, 'aria-label': `Move ${ex.name} down` }, icon('down', 16))
+          ]),
+          h('button.icon-btn.sm', { onclick: () => renameSheet(it, draw), 'aria-label': 'Edit exercise' }, icon('edit', 16)),
+          h('button.icon-btn.sm.danger', { onclick: () => removeAt(i), 'aria-label': 'Remove' }, icon('trash', 16))];
+      return h('div.edit-row' + (o.group ? '.in-group' : ''), { 'data-i': i, style: { '--m': muscleColor(ex.muscle) } }, [
+        h('span.order-pos.mono', o.tag || String(i + 1)),
+        h('div.grow', [
+          h('strong', [ex.name, tick ? h('span.modebadge', [icon('check', 11), 'Tick']) : null]),
+          // tick-based: number of sets only; numerical: sets and reps
+          h('div.row.gap.small', tick ? [counter('sets', it, 'sets', 1, 10, draw)] : [counter('sets', it, 'sets', 1, 10, draw), counter('reps', it, 'reps', 1, 50, draw)]),
+          o.group && !selecting ? h('button.link.small.ungroup', { onclick: () => ungroup(i, o.group) }, 'Remove from group') : null
+        ]),
+        ...ctrl
+      ]);
+    };
+
     const draw = () => {
       list.innerHTML = '';
       if (!draft.items.length) list.append(h('p.muted.small', 'No exercises — this is a rest day.'));
-      const n = draft.items.length;
-      draft.items.forEach((it, i) => {
-        const ex = S.ex(it.exId);
-        // move an item and keep focus on the same arrow so repeated taps keep moving it
-        const move = (to, dir) => { const [x] = draft.items.splice(i, 1); draft.items.splice(to, 0, x); draw(); GT.ui.haptic(5);
-          const row = list.children[to]; if (row) { row.classList.add('moved'); setTimeout(() => row.classList.remove('moved'), 600); row.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); const b = row.querySelector(dir < 0 ? '.mv-up' : '.mv-down'); if (b && !b.disabled) b.focus(); } };
-        list.append(h('div.edit-row', { style: { '--m': muscleColor(ex.muscle) } }, [
-          h('span.order-pos.mono', String(i + 1)),
-          h('div.grow', [h('strong', ex.name), h('div.row.gap.small', [counter('sets', it, 'sets', 1, 10, draw), counter('reps', it, 'reps', 1, 50, draw)])]),
-          h('div.order-btns', [
-            h('button.icon-btn.sm.mv-up', { onclick: () => move(i - 1, -1), disabled: i === 0, 'aria-label': `Move ${ex.name} up` }, icon('up', 16)),
-            h('button.icon-btn.sm.mv-down', { onclick: () => move(i + 1, 1), disabled: i === n - 1, 'aria-label': `Move ${ex.name} down` }, icon('down', 16))
+      const bl = S.blocks(draft.items); let letter = 0;
+      bl.forEach((b, bi) => {
+        const up = bi > 0 ? () => moveBlock(bi, -1) : null;
+        const down = bi < bl.length - 1 ? () => moveBlock(bi, 1) : null;
+        if (!b.gid) { const i = b.idx[0]; list.append(row(draft.items[i], i, { up, down })); return; }
+        const L = String.fromCharCode(65 + letter++); // A, B, C … like a gym sheet (A1, A2)
+        list.append(h('div.edit-group', [
+          h('div.edit-group-head', [
+            h('div.grow', [h('strong', `${L} · ${S.groupKind(b.idx.length)}`), h('small.muted.block', `${b.idx.length} exercises, done back to back`)]),
+            selecting ? null : h('div.order-btns', [
+              h('button.icon-btn.sm', { onclick: up, disabled: !up, 'aria-label': 'Move group up' }, icon('up', 16)),
+              h('button.icon-btn.sm', { onclick: down, disabled: !down, 'aria-label': 'Move group down' }, icon('down', 16))
+            ])
           ]),
-          h('button.icon-btn.sm', { onclick: () => renameSheet(it, draw), 'aria-label': 'Rename' }, icon('edit', 16)),
-          h('button.icon-btn.sm.danger', { onclick: () => { draft.items.splice(i, 1); draw(); }, 'aria-label': 'Remove' }, icon('trash', 16))
+          ...b.idx.map((i, k) => row(draft.items[i], i, { group: b, tag: L + (k + 1),
+            up: k > 0 ? () => moveInGroup(i, -1) : null, down: k < b.idx.length - 1 ? () => moveInGroup(i, 1) : null })),
+          selecting ? null : h('div.row.gap.edit-group-acts', [
+            h('button.chip', { onclick: () => GT.log.pickExercise(`Add to ${L} · ${S.groupKind(b.idx.length)}`, (id) => { draft.items.splice(b.idx[b.idx.length - 1] + 1, 0, { exId: id, sets: 3, reps: 12, gid: b.gid }); draw(); }) }, [icon('plus', 14), 'Add to group']),
+            h('button.chip', { onclick: () => { b.idx.forEach((i) => delete draft.items[i].gid); draw(); toast('Group dissolved'); } }, [icon('x', 14), 'Dissolve'])
+          ])
         ]));
       });
+      // Grouping controls. While picking exercises, the sheet's bottom bar
+      // becomes "Make superset / Cancel" instead of Save, so the button is
+      // always on screen (it used to sit below a long list, easy to miss).
+      groupBar.innerHTML = ''; foot.innerHTML = '';
+      if (selecting) {
+        const n = sel.size;
+        groupBar.append(h('p.muted.small.group-hint', 'Tap the boxes of the exercises to put together, then tap Make superset at the bottom.'));
+        foot.append(h('div.row.gap.group-select', [
+          h('small.muted.grow', n ? `${n} selected` : 'Pick 2 or more'),
+          h('button.btn.primary', { onclick: makeGroup, disabled: n < 2 }, n >= 3 ? 'Make giant set' : 'Make superset'),
+          h('button.btn.ghost', { onclick: () => { selecting = false; sel.clear(); draw(); } }, 'Cancel')
+        ]));
+      } else {
+        if (draft.items.length >= 2) groupBar.append(h('button.btn.ghost.wide', { onclick: () => { selecting = true; sel.clear(); draw(); } }, [icon('list', 16), 'Group exercises (superset / giant set)']));
+        foot.append(saveBtn);
+      }
     };
     const body = [h('label.field-label', 'Name'), nameIn];
     if (target.kind === 'day') body.push(h('label.field-label', 'Muscle groups'), muscleWrap);
-    body.push(h('label.field-label', 'Exercises'), list, h('button.btn.ghost.wide', { onclick: () => GT.log.pickExercise('Add to ' + (draft.name || 'plan'), (id) => { draft.items.push({ exId: id, sets: 3, reps: 12 }); draw(); }) }, [icon('plus', 18), 'Add exercise']));
+    body.push(h('label.field-label', 'Exercises'), list, groupBar, h('button.btn.ghost.wide', { onclick: () => GT.log.pickExercise('Add to ' + (draft.name || 'plan'), (id) => { draft.items.push({ exId: id, sets: 3, reps: 12 }); draw(); }) }, [icon('plus', 18), 'Add exercise']));
     if (target.kind === 'routine') body.push(h('button.btn.ghost.wide.danger', { onclick: async () => { if (!(await confirm(`Delete “${src.name}”?`, 'Delete', true))) return; delete S.s.routines[target.id]; S.save(); sh.close(); GT.app.rerender(); } }, [icon('trash', 16), 'Delete saved workout']));
     else body.push(h('button.btn.ghost.wide', { onclick: () => { copyDaySheet(plan, target.day, draft, draw, nameIn, drawMuscles); } }, [icon('copy', 16), 'Copy from another day']));
 
     const splitName = target.kind === 'day' ? S.s.splits[target.splitId].name : '';
-    const sh = sheet(target.kind === 'day' ? `Edit ${target.day} · ${splitName}` : 'Edit saved workout', body, { full: true, footer: [h('button.btn.primary.wide', { onclick: () => {
+    const saveBtn = h('button.btn.primary.wide', { onclick: () => {
+      // safety net: exercises still picked for a group are grouped, not dropped
+      if (selecting && sel.size >= 2) makeGroup();
       draft.name = nameIn.value.trim() || (draft.items.length ? draft.name : 'Rest Day');
+      S.tidyGroups(draft.items);
       // only the active split feeds Log; editing another split doesn't touch today
       const live = target.kind === 'day' && target.splitId === S.s.activeSplit;
       if (target.kind === 'day') { plan[target.day] = draft; if (live) S.syncPlanToOpenWorkouts(); } else S.s.routines[target.id] = draft;
       S.save(); sh.close(); GT.app.rerender(); toast(target.kind === 'routine' || live ? 'Saved — Log is updated' : `Saved to ${splitName}`);
-    } }, 'Save')] });
+    } }, 'Save');
+    const foot = h('div.foot-swap'); // holds Save, or the grouping bar while picking
+    const sh = sheet(target.kind === 'day' ? `Edit ${target.day} · ${splitName}` : 'Edit saved workout', body, { full: true, footer: [foot] });
     drawMuscles(); draw();
   }
 
@@ -154,18 +245,30 @@
     ]);
   }
 
-  // Renaming asks the question v1 left implicit: is this the same exercise
-  // with a better name, or a new variation that deserves its own history?
+  // Edit exercise: logging type, then renaming. Renaming asks the question v1
+  // left implicit: is this the same exercise with a better name, or a new
+  // variation that deserves its own history?
   function renameSheet(item, redraw) {
     const ex = S.ex(item.exId); const nm = h('input.field', { value: ex.name });
-    const sh = sheet('Rename exercise', [nm,
+    const cur = S.exMode(ex.id);
+    // Changing the type applies everywhere this exercise is used, from today.
+    const setMode = async (mode) => {
+      if (mode === cur) return;
+      const logged = S.sessionDates(ex.id).length;
+      if (logged && !(await confirm(`${ex.name} has ${logged} logged session${logged > 1 ? 's' : ''}. They stay exactly as logged. From today it will be logged ${mode === 'tick' ? 'by ticking each set' : 'with reps and weight'} on every day it appears.`, 'Change'))) return;
+      S.setExerciseMode(ex.id, mode); sh.close(); redraw(); toast(mode === 'tick' ? `${ex.name} is now tick-based` : `${ex.name} is now numerical`);
+    };
+    const sh = sheet('Edit exercise', [
+      h('label.field-label', 'Logging type'),
+      modePicker(cur, setMode),
+      h('label.field-label', 'Name'), nm,
       h('button.option', { onclick: () => { const v = nm.value.trim(); if (!v) return; ex.name = v; S.save(); sh.close(); redraw(); toast('Renamed everywhere — history kept'); } }, [h('div', [h('strong', 'Rename (keep history)'), h('small', `Same exercise, new name. All ${S.history(ex.id).length} past sessions stay attached.`)])]),
       h('button.option', { onclick: () => { const v = nm.value.trim(); if (!v || S.canon(v) === S.canon(ex.name)) { toast('Use a different name for a variation', 'error'); return; } const nx = S.ensureExercise(v, ex.muscle); item.exId = nx.id; S.save(); sh.close(); redraw(); toast('Variation created with its own history'); } }, [h('div', [h('strong', 'Create variation (new history)'), h('small', 'e.g. “Barbell Curl Variation” — tracked separately from the original.')])])
     ]);
   }
 
   function copyDaySheet(plan, day, draft, draw, nameIn, drawMuscles) {
-    const sh = sheet('Copy from…', S.DAYS.filter((d) => d !== day).map((d) => h('button.option', { onclick: () => { const p = plan[d]; draft.items = S.clone(p.items); draft.name = p.name; draft.muscles = S.clone(p.muscles || []); nameIn.value = p.name; draw(); drawMuscles(); sh.close(); } }, [h('div', [h('strong', d), h('small', `${plan[d].name} · ${plan[d].items.length} exercises`)])])));
+    const sh = sheet('Copy from…', S.DAYS.filter((d) => d !== day).map((d) => h('button.option', { onclick: () => { const p = plan[d]; draft.items = S.regroupIds(S.clone(p.items)); draft.name = p.name; draft.muscles = S.clone(p.muscles || []); nameIn.value = p.name; draw(); drawMuscles(); sh.close(); } }, [h('div', [h('strong', d), h('small', `${plan[d].name} · ${plan[d].items.length} exercises`)])])));
   }
 
   // ---------- timer layout editor ----------
@@ -194,5 +297,16 @@
     draw();
   }
 
-  GT.plan = { render, editLayout };
+  // Two big choices: Numerical (reps × weight) or Tick (tick each set).
+  // Shared with the New exercise sheet in Log.
+  function modePicker(value, onPick) {
+    const opt = (mode, title, sub) => h('button.option.mode-opt' + (value === mode ? '.on' : ''), { onclick: () => onPick(mode), 'aria-pressed': String(value === mode) }, [
+      h('div', [h('strong', title), h('small', sub)]), value === mode ? icon('check', 18) : null]);
+    return h('div.mode-pick', [
+      opt('num', 'Numerical', 'Log reps and weight for each set'),
+      opt('tick', 'Tick', 'Just tick each set when it is done')
+    ]);
+  }
+
+  GT.plan = { render, editLayout, modePicker };
 })();

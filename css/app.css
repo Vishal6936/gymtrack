@@ -1272,3 +1272,73 @@ html[data-vt="back"]::view-transition-new(page) { animation-name: vt-in-back; }
 .bar-fill.drop { background: var(--drop) !important; }
 /* Snapshot: halve the page's side margin around the exercise cards (14px → 7px each side) */
 [data-screen="snapshot"] .cards { margin-left: -7px; margin-right: -7px; }
+
+/* =====================================================================
+ * v4 — tick-based exercises and supersets / giant sets
+ * ===================================================================== */
+/* small "✓ Tick" badge next to a tick-based exercise's name */
+.modebadge { display: inline-flex; align-items: center; gap: 3px; margin-left: 8px; padding: 1px 7px 1px 5px; border-radius: 999px; font-size: 10.5px; font-weight: 700; letter-spacing: .04em; vertical-align: middle; color: var(--ok); background: rgba(52,211,153,.1); }
+.modebadge .ic { stroke: currentColor; }
+/* "A1", "A2" tag before a grouped exercise's name */
+.gtag { display: inline-block; min-width: 24px; margin-right: 7px; padding: 0 5px; border-radius: 6px; font-size: 11px; font-weight: 800; text-align: center; color: var(--accent); background: color-mix(in oklab, var(--accent) 14%, transparent); vertical-align: middle; }
+
+/* Log: tick rows — "Set 1   [✓]" */
+.ticksets { display: flex; flex-direction: column; gap: 4px; }
+.tickrow { display: grid; grid-template-columns: 1fr 44px 24px; gap: 8px; align-items: center; padding: 4px 4px 4px 10px; border-radius: 13px; transition: background .3s; }
+.tickrow.filled { background: rgba(52,211,153,.07); }
+.ticklabel { font-size: 14px; font-weight: 600; color: var(--muted); }
+.tickrow.filled .ticklabel { color: var(--text, #fff); }
+.tickbox { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; justify-self: center; border: 1.5px solid rgba(255,255,255,.2); background: transparent; color: transparent; transition: all .25s var(--spring, ease); }
+.tickbox .ic { stroke: currentColor; }
+.tickbox.on { background: var(--ok); border-color: transparent; color: #03140c; }
+.ticksets.big .tickrow { grid-template-columns: 1fr 52px 24px; padding: 6px 6px 6px 12px; }
+.ticksets.big .tickbox { width: 48px; height: 48px; }
+.ticksets.big .ticklabel { font-size: 16px; }
+
+/* Log / Snapshot: a group = heading + member cards on one rail */
+.exgroup { display: flex; flex-direction: column; gap: 6px; padding-left: 10px; border-left: 2px solid color-mix(in oklab, var(--accent) 45%, transparent); border-radius: 2px; }
+.exgroup-head { display: flex; flex-direction: column; gap: 6px; padding: 8px 4px 4px; }
+.exgroup-head strong { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); }
+.exgroup-head.slim { padding: 4px 4px 0; }
+.exgroup-head.done strong, .exgroup-head.done .exgroup-count { color: var(--ok); }
+.exgroup-count { color: var(--muted); }
+.exgroup-bar { height: 3px; border-radius: 3px; background: rgba(255,255,255,.07); overflow: hidden; }
+.exgroup-bar b { display: block; height: 100%; background: var(--ok); transition: width .4s; }
+
+/* Log reorder mode: a group moves as one block */
+.order-group { display: flex; flex-direction: column; gap: 6px; padding: 8px 0 8px 10px; border-left: 2px solid color-mix(in oklab, var(--accent) 45%, transparent); }
+.order-group-head { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--accent); }
+.order-group.moved, .order-row.moved { background: color-mix(in oklab, var(--accent) 10%, transparent); }
+
+/* Plan editor: group block, select mode, logging-type picker */
+.edit-group { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 16px; border: 1px dashed color-mix(in oklab, var(--accent) 40%, transparent); }
+.edit-group-head { display: flex; align-items: center; gap: 8px; padding: 2px 2px 4px; }
+.edit-group-head strong { color: var(--accent); font-size: 13px; letter-spacing: .04em; }
+.edit-group-acts { flex-wrap: wrap; }
+.edit-row.in-group { background: rgba(255,255,255,.03); }
+.edit-row .order-pos { min-width: 22px; text-align: center; }
+.ungroup { margin-top: 4px; font-size: 12px; color: var(--muted); text-decoration: underline; background: none; padding: 0; }
+.selbox { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; border: 1.5px solid rgba(255,255,255,.22); color: transparent; flex: none; }
+.selbox .ic { stroke: currentColor; }
+.selbox.on { background: var(--accent); border-color: transparent; color: #0b0d10; }
+.group-bar:empty { display: none; }
+.group-select { align-items: center; padding: 8px 10px; border-radius: 14px; background: rgba(255,255,255,.05); position: sticky; bottom: 0; z-index: 2; }
+.mode-pick { display: flex; flex-direction: column; gap: 8px; }
+.mode-opt.on { box-shadow: 0 0 0 1.5px var(--accent) inset; }
+.mode-opt.on .ic { stroke: var(--accent); }
+
+/* Plan day cards: grouped exercises inside a small bracket */
+.plan-list li.plan-group { list-style: none; margin-left: -14px; padding: 4px 0 4px 10px; border-left: 2px solid color-mix(in oklab, var(--accent) 45%, transparent); }
+.plan-list.inner { padding-left: 18px; }
+.group-tag { display: block; font-size: 10px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--accent); margin-bottom: 2px; }
+
+/* Snapshot / Activity tick marks */
+.htable td.tickcell { color: var(--ok); font-weight: 700; }
+.ticksline .tickmarks { color: var(--ok); letter-spacing: 2px; }
+.group-label { margin: 6px 0 -2px; color: var(--accent); }
+.dayrow.in-group { margin-left: 8px; padding-left: 10px; border-left: 2px solid color-mix(in oklab, var(--accent) 45%, transparent); }
+/* Plan editor footer: Save, or "Make superset / Cancel" while picking exercises */
+.foot-swap { flex: 1; display: flex; min-width: 0; }
+.foot-swap > .btn.wide, .foot-swap > .group-select { width: 100%; }
+.foot-swap .group-select { position: static; padding: 0; background: none; }
+.group-hint { margin: 2px 2px 0; }

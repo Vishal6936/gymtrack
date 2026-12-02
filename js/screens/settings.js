@@ -115,27 +115,37 @@
   function musclePage(root) {
     const list = Object.values(S.s.exercises).filter((e) => e.muscle === muscle).sort((a, b) => a.name.localeCompare(b.name));
     root.append(
-      h('div.card.glass.list', list.length ? list.map((e) => { const n = S.history(e.id).length; return h('button.set-row', { onclick: () => { exId = e.id; go('exercise'); } }, [h('div.grow', [h('strong', e.name), h('small.muted.block', n ? `${n} sessions` : 'never logged')]), icon('right', 18)]); }) : h('p.muted', 'No exercises in this group yet.')),
+      h('div.card.glass.list', list.length ? list.map((e) => { const n = S.sessionDates(e.id).length; /* numerical + tick-based sessions */ return h('button.set-row', { onclick: () => { exId = e.id; go('exercise'); } }, [h('div.grow', [h('strong', e.name), h('small.muted.block', (n ? `${n} sessions` : 'never logged') + (S.exMode(e.id) === 'tick' ? ' · tick' : ''))]), icon('right', 18)]); }) : h('p.muted', 'No exercises in this group yet.')),
       h('button.btn.ghost.wide', { onclick: async () => { const n = await prompt(`New ${muscle} exercise`); if (!n) return; S.ensureExercise(n, muscle); S.save(); GT.app.rerender(); } }, [icon('plus', 18), 'Add exercise']),
       !list.length && !['Chest', 'Back', 'Legs', 'Other'].includes(muscle) ? h('button.btn.ghost.wide.danger', { onclick: () => { S.s.muscles = S.s.muscles.filter((m) => m !== muscle); S.save(); go('library'); } }, 'Remove empty group') : null
     );
   }
   function exercisePage(root) {
     const ex = S.ex(exId); const hist = S.history(exId); const pr = S.prFor(exId);
+    const logged = S.sessionDates(exId).length; // includes tick-based sessions
+    const tick = S.exMode(exId) === 'tick';
     const usedIn = S.DAYS.filter((d) => S.s.plan[d].items.some((i) => i.exId === exId));
     const swaps = S.swapMemory(exId);
     root.append(
       h('div.card.glass', [
-        h('div.grid3', [mini(String(hist.length), 'sessions'), mini(pr ? GT.ui.fmtW(pr.maxW.v) : '—', `max ${S.s.settings.unit}`), mini(pr ? GT.ui.fmtW(pr.best1rm.v) : '—', 'e1RM')]),
+        h('div.grid3', [mini(String(logged), 'sessions'), mini(pr ? GT.ui.fmtW(pr.maxW.v) : '—', `max ${S.s.settings.unit}`), mini(pr ? GT.ui.fmtW(pr.best1rm.v) : '—', 'e1RM')]),
         usedIn.length ? h('p.small', ['In plan: ', h('strong', usedIn.join(', '))]) : h('p.muted.small', 'Not in your weekly plan.'),
         swaps.length ? h('p.small', ['Usually swapped with: ', h('strong', swaps.slice(0, 3).map(([id, n]) => `${S.ex(id).name} (${n}×)`).join(', '))]) : null
       ]),
       h('div.card.glass.list', [
         row('edit', 'Rename', 'Keeps all history', async () => { const n = await prompt('Rename exercise', ex.name); if (!n) return; ex.name = n; S.save(); GT.app.rerender(); }),
+        // Numerical (reps × weight) or Tick (tick each set). Past sessions stay as logged.
+        row('check', 'Logging type', tick ? 'Tick — tick each set' : 'Numerical — reps and weight', () => {
+          const sh = sheet('Logging type', [GT.plan.modePicker(tick ? 'tick' : 'num', async (mode) => {
+            if (mode === (tick ? 'tick' : 'num')) { sh.close(); return; }
+            if (logged && !(await confirm(`${ex.name} has ${logged} logged session${logged > 1 ? 's' : ''}. They stay as logged; from today it is logged ${mode === 'tick' ? 'by ticking each set' : 'with reps and weight'}.`, 'Change'))) return;
+            S.setExerciseMode(exId, mode); sh.close(); GT.app.rerender(); toast('Logging type changed');
+          })]);
+        }),
         row('swap', 'Move to another muscle group', ex.muscle, () => { const sh = sheet('Move to…', S.s.muscles.map((m) => h('button.option', { onclick: () => { ex.muscle = m; muscle = m; S.save(); sh.close(); GT.app.rerender(); } }, [h('i.dot', { style: { background: muscleColor(m) } }), h('strong', m)]))); }),
-        row('trash', 'Delete exercise', hist.length ? 'Has logged history — can only be renamed' : 'Never logged', async () => {
+        row('trash', 'Delete exercise', logged ? 'Has logged history — can only be renamed' : 'Never logged', async () => {
           // Exercises with history stay so past workouts keep their names.
-          if (hist.length) return toast('This exercise has logged history — rename it instead', 'error');
+          if (logged) return toast('This exercise has logged history — rename it instead', 'error');
           if (usedIn.length) return toast(`Remove it from ${usedIn.join(', ')} first`, 'error');
           if (!(await confirm(`Delete ${ex.name} from the library?`, 'Delete', true))) return;
           delete S.s.exercises[exId]; S.save(); toast('Deleted'); go('muscle');

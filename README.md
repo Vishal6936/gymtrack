@@ -68,3 +68,16 @@ Note: a PWA and an APK have **separate storage**. Export a backup from one and i
 - **Snapshot table**: smaller numbers, half the side padding, D sets shown as a normal cell with a tiny orange corner D, 5+ sets switch to a denser size, and the date column stays fixed if the table scrolls. The D colour can be changed in Settings → Appearance.
 - **Progress additions**: weight at your usual rep count (exercise detail, default chart), progressive overload this week, stalled exercises, drop-set usage, bodyweight vs strength, split comparison (Insights), and volume per muscle per week (Training).
 - Backups are now v3; v1 and v2 backups still import. The previous code is in `_backup-v2/`.
+
+## v4 changes (2 Dec 2026)
+- **Tick-based exercises**: when you create a new exercise (Plan → a day → Add exercise → type a new name → Create), choose its **Logging type** after the muscle group:
+  - **Numerical**: sets × reps, logged with reps and weight, as before.
+  - **Tick**: the Plan shows only the number of sets (e.g. `Ab Crunches 3 sets ✓`), and Log shows `Set 1`, `Set 2`, `Set 3`, each with a tick box. Tap a box as you finish each set; when every box is ticked the exercise turns green. The big tick on the card ticks all sets at once (tap again to clear, with Undo).
+  - Change an existing exercise's type from the ✎ button in the Plan editor, or More → Settings → exercise library. Past sessions stay exactly as logged.
+  - Ticked sets count towards sets, completion, streaks and sets per muscle. They are left out of volume, reps, PRs, e1RM and weight charts.
+- **Supersets and giant sets**: in the Plan editor tap **Group exercises**, pick 2 or more exercises, then **Make superset** (2) or **Make giant set** (3+). Groups get letters (A1, A2 …). Move a whole group with the ▲ ▼ on its heading; ▲ ▼ on a member only reorders inside the group. Use **Add to group**, **Remove from group** and **Dissolve** to change it. Works in saved workouts too.
+  - Log shows a group heading (`A · Superset`, `1/2 done`) with each exercise's normal card underneath. In reorder mode a group moves as one block.
+  - Each exercise still has its own sets, history, PRs and progress, and counts on its own for completion.
+  - Snapshot and Activity show the group label above its exercises.
+- **Plan edits keep partly logged work**: an exercise with anything typed or ticked is no longer rebuilt when you edit the plan.
+- Backups are now **v4**; v1, v2 and v3 backups still import. The previous (v3) code is in `_backup-v3/`. **Export a backup before updating.** An older copy of the app cannot restore a v4 backup, and if you go back to the old code it will not count tick-based days.
